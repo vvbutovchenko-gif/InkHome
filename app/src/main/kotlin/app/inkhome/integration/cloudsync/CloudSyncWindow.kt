@@ -1,0 +1,1000 @@
+package app.inkhome.integration.cloudsync
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.ClipboardManager
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.text.InputType
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import app.inkhome.feature.panel.dp
+import app.inkhome.i18n.I18n
+
+/**
+ * Self-contained E-Ink UI for one-way cloud book sync (Yandex Disk & Google Drive).
+ * Supports browser OAuth 2.0 sign-in, visual remote folder browsing, Yandex public
+ * links without login, and Android SAF local folder selection. Zero FolderSync dependency.
+ */
+@SuppressLint("SetTextI18n")
+internal class CloudSyncWindow(
+    private val host: Activity,
+    private val bindButton: (String) -> Unit,
+    private val openWifi: () -> Unit,
+    private val reloadShelf: () -> Unit
+) {
+    private val cloud = CloudSyncSession.get(host)
+    private var dialog: AlertDialog? = null
+    private var progressView: TextView? = null
+    private var pendingDraft: CloudSyncConfig? = null
+
+    fun resume() {
+        CloudAuthActivity.lastHostClass = host.javaClass
+        refreshButtonLabel()
+        cloud.setAuthListener(::onOAuthDelivery)
+        if (dialog == null) {
+            val yandexDraft = cloud.pendingYandexCodeDraft()
+            if (yandexDraft != null) {
+                val cid = cloud.builtInClientId(CloudProvider.YANDEX_DISK)
+                    .ifBlank { yandexDraft.yandexClientId.trim() }
+                openYandexCodeSignIn(yandexDraft, cid)
+            }
+        }
+    }
+
+    fun close() {
+        dialog?.dismiss()
+        dialog = null
+        progressView = null
+    }
+
+    fun pause() {
+        cloud.setAuthListener(null)
+        close()
+    }
+
+    fun tap() {
+        val active = cloud.loadActiveConfigs()
+        if (active.isNotEmpty()) {
+            runCloudSync()
+        } else {
+            editCloudSync(cloud.loadConfig())
+        }
+    }
+
+    fun settings() {
+        showOptionsMenu()
+    }
+
+    @Suppress("DEPRECATION")
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode != REQUEST_CLOUD_FOLDER) return false
+        val draft = pendingDraft ?: cloud.loadConfig()
+        pendingDraft = null
+        if (resultCode != Activity.RESULT_OK) {
+            editCloudSync(draft)
+            return true
+        }
+        val uri = data?.data
+        val persisted = uri?.let { cloud.persistFolderChoice(it) }
+        if (persisted == null) {
+            notifyUser(I18n.tr("Не удалось получить доступ на запись к выбранной папке", "Could not get write access to the selected folder"))
+            editCloudSync(draft)
+            return true
+        }
+        editCloudSync(
+            draft.copy(
+                localTreeUri = persisted.first,
+                localFolderLabel = persisted.second
+            )
+        )
+        return true
+    }
+
+    private fun onOAuthDelivery(delivery: OAuthDelivery) {
+        if (host.isFinishing || host.isDestroyed) return
+        when (delivery) {
+            is OAuthDelivery.Completed -> {
+                notifyUser(I18n.tr("Вход в ${delivery.draft.provider.displayName} выполнен", "Signed in to ${delivery.draft.provider.displayName}"))
+                editCloudSync(delivery.draft)
+            }
+            is OAuthDelivery.Failed -> {
+                notifyUser(delivery.message)
+                editCloudSync(delivery.draft)
+            }
+        }
+    }
+
+    private fun refreshButtonLabel() {
+        val active = cloud.loadActiveConfigs()
+        val label = when (active.size) {
+            0 -> I18n.tr("Настроить синхронизацию", "Set up cloud sync")
+            1 -> I18n.tr("Синхронизация · ${active[0].provider.displayName}", "Sync · ${active[0].provider.displayName}")
+            else -> I18n.tr("Синхронизация · Яндекс + Google", "Sync · Yandex + Google")
+        }
+        bindButton(label)
+    }
+
+    private fun show(builder: AlertDialog.Builder): AlertDialog {
+        dialog?.dismiss()
+        progressView = null
+        return builder.create().also { next ->
+            dialog = next
+            next.setOnDismissListener {
+                if (dialog === next) {
+                    dialog = null
+                    progressView = null
+                }
+            }
+            next.show()
+        }
+    }
+
+    private fun notifyUser(message: String) = Toast.makeText(host, message, Toast.LENGTH_LONG).show()
+
+    private fun providerStatusBadge(cfg: CloudSyncConfig): String = when {
+        cfg.isConfigured && cfg.enabled -> I18n.tr("включён", "enabled")
+        cfg.isConfigured && !cfg.enabled -> I18n.tr("выкл.", "off")
+        cfg.hasCredential -> I18n.tr("вход выполнен", "signed in")
+        else -> I18n.tr("не настроен", "not set up")
+    }
+
+    private fun showOptionsMenu() {
+        val yandex = cloud.loadProviderConfig(CloudProvider.YANDEX_DISK)
+        val google = cloud.loadProviderConfig(CloudProvider.GOOGLE_DRIVE)
+        val active = listOf(yandex, google).filter { it.enabled && it.isConfigured }
+        val items = mutableListOf<Pair<String, () -> Unit>>()
+        if (active.size == 2) {
+            items += I18n.tr("Синхронизировать оба (Яндекс + Google)", "Sync both (Yandex + Google)") to { runCloudSync() }
+            items += I18n.tr("Синхронизировать только Яндекс Диск", "Sync Yandex Disk only") to { runCloudSync(CloudProvider.YANDEX_DISK) }
+            items += I18n.tr("Синхронизировать только Google Диск", "Sync Google Drive only") to { runCloudSync(CloudProvider.GOOGLE_DRIVE) }
+        } else if (active.size == 1) {
+            items += I18n.tr("Синхронизировать сейчас (${active[0].provider.displayName})", "Sync now (${active[0].provider.displayName})") to { runCloudSync() }
+        }
+        items += I18n.tr("Настроить Яндекс Диск (${providerStatusBadge(yandex)})", "Configure Yandex Disk (${providerStatusBadge(yandex)})") to { editCloudSync(yandex) }
+        items += I18n.tr("Настроить Google Диск (${providerStatusBadge(google)})", "Configure Google Drive (${providerStatusBadge(google)})") to { editCloudSync(google) }
+        items += I18n.tr("Проверить книги на устройстве", "Rescan local books") to {
+            cloud.rescanLocalBooks { message ->
+                if (!host.isFinishing && !host.isDestroyed) {
+                    reloadShelf()
+                    notifyUser(message)
+                }
+            }
+        }
+        if (yandex.isConfigured || yandex.hasCredential || google.isConfigured || google.hasCredential) {
+            items += I18n.tr("Сбросить настройки всех облаков", "Reset all cloud accounts") to {
+                show(
+                    AlertDialog.Builder(host)
+                        .setTitle(I18n.tr("Сбросить синхронизацию?", "Reset cloud sync?"))
+                        .setMessage(I18n.tr(
+                            "Настройки Яндекса и Google будут очищены. Локальные книги и файлы в облаке не будут удалены.",
+                            "Yandex and Google settings will be cleared. Local books and cloud files will not be deleted."
+                        ))
+                        .setNegativeButton(I18n.tr("Отмена", "Cancel"), null)
+                        .setPositiveButton(I18n.tr("Сбросить", "Reset")) { _, _ ->
+                            cloud.clearConfig()
+                            refreshButtonLabel()
+                            notifyUser(I18n.tr("Настройки облаков сброшены", "Cloud settings cleared"))
+                        }
+                )
+            }
+        }
+
+        val title = when (active.size) {
+            2 -> I18n.tr("Яндекс + Google", "Yandex + Google")
+            1 -> "${active[0].provider.displayName}: ${active[0].displayRemoteLabel()} → ${active[0].localFolderLabel.ifBlank { I18n.tr("папка", "folder") }}"
+            else -> I18n.tr("Синхронизация книг", "Book sync")
+        }
+        show(
+            AlertDialog.Builder(host)
+                .setTitle(title)
+                .setItems(items.map { it.first }.toTypedArray()) { _, index -> items[index].second() }
+                .setNegativeButton(I18n.tr("Закрыть", "Close"), null)
+        )
+    }
+
+    private fun runCloudSync(onlyProvider: CloudProvider? = null) {
+        if (cloud.isRunning()) {
+            notifyUser(I18n.tr("Синхронизация уже выполняется", "Sync is already running"))
+            return
+        }
+        val statusText = TextView(host).apply {
+            text = I18n.tr("Подготовка к синхронизации...", "Preparing sync…")
+            setTextColor(Color.BLACK)
+            textSize = 16f
+            setPadding(host.dp(24), host.dp(16), host.dp(24), host.dp(12))
+        }
+        val dlg = show(
+            AlertDialog.Builder(host)
+                .setTitle(onlyProvider?.let { I18n.tr("Синхронизация · ${it.displayName}", "Sync · ${it.displayName}") } ?: I18n.tr("Синхронизация книг", "Book sync"))
+                .setView(statusText)
+                .setCancelable(false)
+                .setNegativeButton(I18n.tr("Отмена", "Cancel")) { _, _ ->
+                    cloud.cancel()
+                    statusText.text = I18n.tr("Отмена синхронизации...", "Cancelling sync…")
+                }
+        )
+        progressView = statusText
+
+        val started = cloud.startSync(
+            onlyProvider = onlyProvider,
+            onProgress = { progress ->
+                if (!host.isFinishing && !host.isDestroyed) {
+                    progressView?.text = progress.phase
+                }
+            },
+            onFinished = { outcome ->
+                if (host.isFinishing || host.isDestroyed) return@startSync
+                if (dialog === dlg) dlg.dismiss()
+                handleCloudOutcome(outcome, onlyProvider)
+            }
+        )
+        if (!started) {
+            dlg.dismiss()
+            notifyUser(I18n.tr("Синхронизация уже выполняется", "Sync is already running"))
+        }
+    }
+
+    private fun handleCloudOutcome(outcome: CloudSyncOutcome, onlyProvider: CloudProvider? = null) {
+        when (outcome) {
+            is CloudSyncOutcome.Completed -> {
+                if (outcome.catalogUpdated) reloadShelf()
+                val msg = buildString {
+                    if (outcome.providerReports.size > 1) {
+                        outcome.providerReports.forEachIndexed { idx, report ->
+                            if (idx > 0) append("\n")
+                            append(report.provider.displayName).append(": ")
+                            when (val sub = report.outcome) {
+                                is CloudSyncOutcome.Completed -> {
+                                    if (sub.totalFound == 0) {
+                                        append(I18n.tr("книг не найдено", "no books found"))
+                                    } else {
+                                        append(I18n.tr("скачано ${sub.downloaded}, уже есть ${sub.skipped}", "downloaded ${sub.downloaded}, skipped ${sub.skipped}"))
+                                        if (sub.failed > 0) append(I18n.tr(", ошибок ${sub.failed}", ", failed ${sub.failed}"))
+                                    }
+                                }
+                                is CloudSyncOutcome.Failure -> append(I18n.tr("ошибка (${sub.message})", "error (${sub.message})"))
+                                is CloudSyncOutcome.ConfigurationError -> append(sub.message)
+                                is CloudSyncOutcome.NetworkUnavailable -> append(I18n.tr("нет сети", "offline"))
+                                is CloudSyncOutcome.Cancelled -> append(I18n.tr("отменено", "cancelled"))
+                            }
+                        }
+                    } else if (outcome.totalFound == 0) {
+                        append(I18n.tr("В облачной папке не найдено книг поддерживаемых форматов.", "No supported books found in the cloud folder."))
+                    } else {
+                        append(I18n.tr("Скачано: ${outcome.downloaded}\n", "Downloaded: ${outcome.downloaded}\n"))
+                        append(I18n.tr("Уже на устройстве: ${outcome.skipped}", "Already on device: ${outcome.skipped}"))
+                        if (outcome.failed > 0) append(I18n.tr("\nОшибок загрузки: ${outcome.failed}", "\nDownload errors: ${outcome.failed}"))
+                    }
+                    if (outcome.catalogUpdated) append(I18n.tr("\nБиблиотека обновлена.", "\nLibrary updated."))
+                    outcome.catalogMessage?.let { append("\n$it") }
+                }
+                show(
+                    AlertDialog.Builder(host)
+                        .setTitle(I18n.tr("Синхронизация завершена", "Sync complete"))
+                        .setMessage(msg)
+                        .setPositiveButton(I18n.tr("Готово", "Done"), null)
+                )
+            }
+            is CloudSyncOutcome.Cancelled -> {
+                if (outcome.downloaded > 0) reloadShelf()
+                notifyUser(I18n.tr("Отменено (скачано: ${outcome.downloaded}, пропущено: ${outcome.skipped})", "Cancelled (downloaded: ${outcome.downloaded}, skipped: ${outcome.skipped})"))
+            }
+            is CloudSyncOutcome.NetworkUnavailable -> {
+                show(
+                    AlertDialog.Builder(host)
+                        .setTitle(I18n.tr("Нет подключения к сети", "No internet connection"))
+                        .setMessage(outcome.message)
+                        .setPositiveButton(I18n.tr("Открыть Wi-Fi", "Open Wi-Fi")) { _, _ -> openWifi() }
+                        .setNegativeButton(I18n.tr("Закрыть", "Close"), null)
+                )
+            }
+            is CloudSyncOutcome.ConfigurationError -> {
+                show(
+                    AlertDialog.Builder(host)
+                        .setTitle(I18n.tr("Требуется настройка облака", "Cloud setup required"))
+                        .setMessage(outcome.message)
+                        .setPositiveButton(I18n.tr("Настроить", "Configure")) { _, _ ->
+                            editCloudSync(onlyProvider?.let { cloud.loadProviderConfig(it) } ?: cloud.loadConfig())
+                        }
+                        .setNegativeButton(I18n.tr("Закрыть", "Close"), null)
+                )
+            }
+            is CloudSyncOutcome.Failure -> {
+                show(
+                    AlertDialog.Builder(host)
+                        .setTitle(I18n.tr("Ошибка синхронизации", "Sync error"))
+                        .setMessage(outcome.message)
+                        .setPositiveButton(I18n.tr("Повторить", "Retry")) { _, _ -> runCloudSync(onlyProvider) }
+                        .setNegativeButton(I18n.tr("Закрыть", "Close"), null)
+                )
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun editCloudSync(initial: CloudSyncConfig) {
+        var draft = initial
+
+        val yandexRadio = RadioButton(host).apply {
+            id = View.generateViewId()
+            text = CloudProvider.YANDEX_DISK.displayName
+            setTextColor(Color.BLACK)
+            minHeight = host.dp(44)
+        }
+        val googleRadio = RadioButton(host).apply {
+            id = View.generateViewId()
+            text = CloudProvider.GOOGLE_DRIVE.displayName
+            setTextColor(Color.BLACK)
+            minHeight = host.dp(44)
+        }
+        val group = RadioGroup(host).apply {
+            orientation = RadioGroup.HORIZONTAL
+            addView(yandexRadio)
+            addView(googleRadio)
+            check(if (draft.provider == CloudProvider.GOOGLE_DRIVE) googleRadio.id else yandexRadio.id)
+        }
+
+        val enabledCheck = CheckBox(host).apply {
+            text = I18n.tr("Участвует в общей синхронизации", "Include in one-tap sync")
+            setTextColor(Color.BLACK)
+            textSize = 15f
+            isChecked = draft.enabled
+            minHeight = host.dp(44)
+        }
+
+        val step1Status = TextView(host).apply {
+            setTextColor(Color.BLACK)
+            textSize = 15f
+            setPadding(0, host.dp(6), 0, host.dp(4))
+        }
+        val browserLoginBtn = Button(host).apply {
+            text = I18n.tr("Войти через браузер", "Sign in via browser")
+            isAllCaps = false
+            minHeight = host.dp(48)
+        }
+        val manualCredBtn = Button(host).apply {
+            text = I18n.tr("Ввести токен / API-ключ вручную", "Enter token / API key manually")
+            isAllCaps = false
+            minHeight = host.dp(44)
+        }
+
+        val step2Label = TextView(host).apply {
+            setTextColor(Color.BLACK)
+            textSize = 15f
+            setPadding(0, host.dp(10), 0, host.dp(4))
+        }
+        val browseCloudBtn = Button(host).apply {
+            text = I18n.tr("Выбрать папку в облаке", "Browse cloud folder")
+            isAllCaps = false
+            minHeight = host.dp(48)
+        }
+        val remoteInput = EditText(host).apply {
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setText(draft.remoteFolder)
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setTextColor(Color.BLACK)
+        }
+
+        val step3Label = TextView(host).apply {
+            setTextColor(Color.BLACK)
+            textSize = 15f
+            setPadding(0, host.dp(10), 0, host.dp(4))
+        }
+        val pickLocalBtn = Button(host).apply {
+            isAllCaps = false
+            minHeight = host.dp(48)
+        }
+        val reuseOtherLocalBtn = Button(host).apply {
+            isAllCaps = false
+            minHeight = host.dp(44)
+        }
+
+        fun otherProviderConfig(): CloudSyncConfig {
+            val other = if (draft.provider == CloudProvider.YANDEX_DISK) {
+                CloudProvider.GOOGLE_DRIVE
+            } else {
+                CloudProvider.YANDEX_DISK
+            }
+            return cloud.loadProviderConfig(other)
+        }
+
+        fun syncUi() {
+            val isYandex = draft.provider == CloudProvider.YANDEX_DISK
+            val publicLink = isYandex && CloudInputParser.isYandexPublicLink(remoteInput.text.toString())
+            enabledCheck.isChecked = draft.enabled
+            step1Status.text = when {
+                draft.hasCredential -> I18n.tr("1. Аккаунт: вход выполнен (${draft.provider.displayName})", "1. Account: signed in (${draft.provider.displayName})")
+                publicLink -> I18n.tr("1. Аккаунт: не требуется (публичная ссылка)", "1. Account: not required (public link)")
+                isYandex -> I18n.tr("1. Аккаунт: войдите через браузер или вставьте публичную ссылку ниже", "1. Account: sign in via browser or paste a public link below")
+                else -> I18n.tr("1. Аккаунт: войдите через браузер или введите API-ключ Google", "1. Account: sign in via browser or enter a Google API key")
+            }
+            browserLoginBtn.text = if (draft.hasCredential) {
+                I18n.tr("Сменить аккаунт через браузер", "Switch account via browser")
+            } else {
+                I18n.tr("Войти через браузер (${draft.provider.displayName})", "Sign in via browser (${draft.provider.displayName})")
+            }
+            remoteInput.hint = if (isYandex) {
+                I18n.tr("Публичная ссылка https://disk.yandex.ru/d/... или /Книги", "Public link https://disk.yandex.ru/d/... or /Books")
+            } else {
+                I18n.tr("Ссылка/ID папки Google Диска или нажмите «Выбрать папку»", "Google Drive folder link/ID or tap Browse cloud folder")
+            }
+            step2Label.text = I18n.tr("2. Папка в облаке: ${draft.displayRemoteLabel()}", "2. Cloud folder: ${draft.displayRemoteLabel()}")
+            step3Label.text = if (draft.localTreeUri.isNotBlank()) {
+                I18n.tr("3. Папка на устройстве: ${draft.localFolderLabel.ifBlank { "выбрана" }}", "3. Local folder: ${draft.localFolderLabel.ifBlank { "selected" }}")
+            } else {
+                I18n.tr("3. Папка на устройстве: не выбрана", "3. Local folder: not selected")
+            }
+            pickLocalBtn.text = if (draft.localTreeUri.isNotBlank()) {
+                I18n.tr("Сменить папку на устройстве (отдельная)", "Change local folder (separate)")
+            } else {
+                I18n.tr("Выбрать папку на устройстве", "Choose local folder")
+            }
+            val other = otherProviderConfig()
+            val canReuseOther = other.localTreeUri.isNotBlank() && other.localTreeUri != draft.localTreeUri
+            reuseOtherLocalBtn.visibility = if (canReuseOther) View.VISIBLE else View.GONE
+            if (canReuseOther) {
+                val lbl = other.localFolderLabel.ifBlank { I18n.tr("папка", "folder") }
+                reuseOtherLocalBtn.text = I18n.tr("Использовать общую папку ($lbl)", "Use shared folder ($lbl)")
+            }
+        }
+        syncUi()
+
+        enabledCheck.setOnCheckedChangeListener { _, isChecked ->
+            draft = draft.copy(enabled = isChecked)
+        }
+
+        reuseOtherLocalBtn.setOnClickListener {
+            val other = otherProviderConfig()
+            if (other.localTreeUri.isNotBlank()) {
+                draft = draft.copy(
+                    localTreeUri = other.localTreeUri,
+                    localFolderLabel = other.localFolderLabel
+                )
+                syncUi()
+            }
+        }
+
+        group.setOnCheckedChangeListener { _, checkedId ->
+            val nextProvider = if (checkedId == googleRadio.id) {
+                CloudProvider.GOOGLE_DRIVE
+            } else {
+                CloudProvider.YANDEX_DISK
+            }
+            if (nextProvider != draft.provider) {
+                draft = cloud.loadProviderDraft(nextProvider, draft)
+                remoteInput.setText(draft.remoteFolder)
+                syncUi()
+            }
+        }
+
+        val body = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(host.dp(20), host.dp(8), host.dp(20), host.dp(8))
+            addView(group)
+            addView(enabledCheck)
+            addView(step1Status)
+            addView(browserLoginBtn)
+            addView(manualCredBtn)
+            addView(step2Label)
+            addView(browseCloudBtn)
+            addView(remoteInput)
+            addView(step3Label)
+            addView(pickLocalBtn)
+            addView(reuseOtherLocalBtn)
+        }
+
+        val editor = show(
+            AlertDialog.Builder(host)
+                .setTitle(I18n.tr("Облачная синхронизация", "Cloud sync"))
+                .setView(ScrollView(host).apply {
+                    overScrollMode = View.OVER_SCROLL_NEVER
+                    isVerticalScrollBarEnabled = false
+                    isScrollbarFadingEnabled = false
+                    addView(body)
+                })
+                .setNeutralButton(I18n.tr("Сбросить облако", "Reset cloud"), null)
+                .setNegativeButton(I18n.tr("Отмена", "Cancel"), null)
+                .setPositiveButton(I18n.tr("Сохранить", "Save"), null)
+        )
+        editor.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+
+        fun snapshotDraft(): CloudSyncConfig {
+            val typedRemote = remoteInput.text.toString().trim()
+            val label = if (typedRemote == draft.remoteFolder) draft.remoteFolderLabel else ""
+            return draft.copy(
+                enabled = enabledCheck.isChecked,
+                remoteFolder = typedRemote,
+                remoteFolderLabel = label
+            )
+        }
+
+        editor.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            val targetProvider = draft.provider
+            show(
+                AlertDialog.Builder(host)
+                    .setTitle(I18n.tr("Сбросить ${targetProvider.displayName}?", "Reset ${targetProvider.displayName}?"))
+                    .setMessage(I18n.tr("Настройки второго облака и локальные книги сохранятся.", "The other cloud account and local books will remain untouched."))
+                    .setNegativeButton(I18n.tr("Отмена", "Cancel")) { _, _ -> editCloudSync(snapshotDraft()) }
+                    .setPositiveButton(I18n.tr("Сбросить", "Reset")) { _, _ ->
+                        cloud.clearProviderConfig(targetProvider)
+                        refreshButtonLabel()
+                        notifyUser(I18n.tr("Настройка сброшена: ${targetProvider.displayName}", "Cleared: ${targetProvider.displayName}"))
+                    }
+            )
+        }
+
+        browserLoginBtn.setOnClickListener {
+            val current = snapshotDraft()
+            editor.dismiss()
+            if (current.provider == CloudProvider.YANDEX_DISK) {
+                val cid = cloud.builtInClientId(CloudProvider.YANDEX_DISK)
+                    .ifBlank { current.yandexClientId.trim() }
+                openYandexCodeSignIn(current, cid)
+            } else {
+                val cid = cloud.builtInClientId(CloudProvider.GOOGLE_DRIVE)
+                    .ifBlank { current.googleClientId.trim() }
+                if (cid.isNotEmpty()) {
+                    launchBrowserOAuth(current.provider, cid, current)
+                } else {
+                    promptClientIdAndLaunchBrowser(current)
+                }
+            }
+        }
+
+        manualCredBtn.setOnClickListener {
+            val current = snapshotDraft()
+            editor.dismiss()
+            editManualCredential(current)
+        }
+
+        browseCloudBtn.setOnClickListener {
+            val current = snapshotDraft()
+            val isYandexPublic = current.provider == CloudProvider.YANDEX_DISK &&
+                CloudInputParser.isYandexPublicLink(current.remoteFolder)
+            if (!current.hasCredential && !isYandexPublic) {
+                notifyUser(I18n.tr("Сначала выполните вход через браузер (или введите публичную ссылку Яндекс Диска)", "Sign in via browser first (or enter a Yandex Disk public link)"))
+                return@setOnClickListener
+            }
+            editor.dismiss()
+            val startId = when (current.provider) {
+                CloudProvider.YANDEX_DISK -> "/"
+                CloudProvider.GOOGLE_DRIVE -> "root"
+            }
+            val startLabel = when (current.provider) {
+                CloudProvider.YANDEX_DISK -> "/"
+                CloudProvider.GOOGLE_DRIVE -> I18n.tr("Мой диск", "My Drive")
+            }
+            openRemoteFolderBrowser(current, listOf(startId to startLabel))
+        }
+
+        pickLocalBtn.setOnClickListener {
+            pendingDraft = snapshotDraft()
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                .addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                )
+            editor.dismiss()
+            try {
+                host.startActivityForResult(intent, REQUEST_CLOUD_FOLDER)
+            } catch (_: ActivityNotFoundException) {
+                pendingDraft = null
+                notifyUser(I18n.tr("На устройстве нет системного выбора папок", "No system folder picker found on this device"))
+            }
+        }
+
+        editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val candidate = snapshotDraft()
+            val err = cloud.saveConfig(candidate)
+            if (err != null) {
+                notifyUser(err)
+            } else {
+                editor.dismiss()
+                refreshButtonLabel()
+                notifyUser(I18n.tr("Сохранено: ${candidate.provider.displayName}", "Saved: ${candidate.provider.displayName}"))
+            }
+        }
+    }
+
+    private fun promptClientIdAndLaunchBrowser(draft: CloudSyncConfig) {
+        val provider = draft.provider
+        val builtIn = cloud.builtInClientId(provider)
+        if (provider == CloudProvider.YANDEX_DISK) {
+            openYandexCodeSignIn(draft, builtIn)
+            return
+        }
+        if (builtIn.isNotBlank()) {
+            launchBrowserOAuth(provider, builtIn, draft)
+            return
+        }
+        val redirectUri = CloudOAuthFlow.redirectUriFor(provider)
+        val input = EditText(host).apply {
+            setSingleLine()
+            hint = "OAuth Client ID"
+            setText(draft.clientIdFor(provider))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setTextColor(Color.BLACK)
+        }
+        val body = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(host.dp(20), host.dp(10), host.dp(20), host.dp(8))
+            addView(TextView(host).apply {
+                text = GOOGLE_OAUTH_GUIDE
+                setTextColor(Color.BLACK)
+                textSize = 14f
+            })
+            addView(TextView(host).apply {
+                text = "Redirect URI: $redirectUri"
+                setTextColor(Color.BLACK)
+                textSize = 14f
+                setPadding(0, host.dp(6), 0, host.dp(8))
+            })
+            addView(input)
+        }
+        val dlg = show(
+            AlertDialog.Builder(host)
+                .setTitle(I18n.tr("Вход через браузер · ${provider.displayName}", "Browser sign-in · ${provider.displayName}"))
+                .setView(ScrollView(host).apply {
+                    overScrollMode = View.OVER_SCROLL_NEVER
+                    isVerticalScrollBarEnabled = false
+                    isScrollbarFadingEnabled = false
+                    addView(body)
+                })
+                .setNegativeButton(I18n.tr("Назад", "Back")) { _, _ -> editCloudSync(draft) }
+                .setPositiveButton(I18n.tr("Открыть браузер", "Open browser"), null)
+        )
+        dlg.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val clientId = input.text.toString().trim()
+            if (clientId.isEmpty() || clientId.any { it <= ' ' }) {
+                notifyUser(I18n.tr("Введите корректный Client ID без пробелов", "Enter a valid Client ID without spaces"))
+            } else {
+                dlg.dismiss()
+                launchBrowserOAuth(provider, clientId, draft)
+            }
+        }
+    }
+
+    private fun openYandexCodeSignIn(draft: CloudSyncConfig, builtInClientId: String) {
+        val hasBuiltIn = builtInClientId.isNotBlank()
+        val clientIdInput = if (hasBuiltIn) null else EditText(host).apply {
+            setSingleLine()
+            hint = I18n.tr("Client ID приложения (oauth.yandex.ru)", "App Client ID (oauth.yandex.ru)")
+            setText(draft.yandexClientId)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setTextColor(Color.BLACK)
+        }
+        val codeInput = EditText(host).apply {
+            setSingleLine()
+            hint = I18n.tr("Код подтверждения из браузера", "Verification code from browser")
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setTextColor(Color.BLACK)
+        }
+        val pasteBtn = Button(host).apply {
+            text = I18n.tr("Вставить код из буфера", "Paste code from clipboard")
+            isAllCaps = false
+            minHeight = host.dp(44)
+            setOnClickListener {
+                val cm = host.getSystemService(ClipboardManager::class.java)
+                val clip = cm?.primaryClip
+                val raw = if (clip != null && clip.itemCount > 0) {
+                    clip.getItemAt(0).coerceToText(host)?.toString().orEmpty()
+                } else {
+                    ""
+                }
+                val cleaned = raw.filterNot { it.isWhitespace() }
+                if (cleaned.isEmpty()) {
+                    notifyUser(I18n.tr("Буфер обмена пуст — скопируйте код в браузере", "Clipboard is empty — copy the code in your browser"))
+                } else {
+                    codeInput.setText(cleaned)
+                    codeInput.setSelection(cleaned.length)
+                }
+            }
+        }
+        val statusText = TextView(host).apply {
+            text = if (hasBuiltIn) {
+                I18n.tr(
+                    "1. Нажмите «Открыть Яндекс» и войдите по номеру телефона или почте.\n" +
+                        "2. Скопируйте код подтверждения на экране (буквы и цифры), вернитесь назад и нажмите «Вставить код из буфера» или введите вручную.",
+                    "1. Tap \"Open Yandex\" and sign in with your phone or email.\n" +
+                        "2. Copy the verification code shown on screen, return here, and tap \"Paste code from clipboard\" or enter it manually."
+                )
+            } else {
+                I18n.tr(
+                    "1. Укажите Client ID с oauth.yandex.ru (Redirect URI: ${CloudOAuthFlow.REDIRECT_YANDEX_CODE}, " +
+                        "права cloud_api:disk.read и cloud_api:disk.info).\n" +
+                        "2. Нажмите «Открыть Яндекс», войдите и вставьте показанный код подтверждения ниже.",
+                    "1. Enter your Client ID from oauth.yandex.ru (Redirect URI: ${CloudOAuthFlow.REDIRECT_YANDEX_CODE}, " +
+                        "scopes cloud_api:disk.read & cloud_api:disk.info).\n" +
+                        "2. Tap \"Open Yandex\", sign in, and enter the verification code below."
+                )
+            }
+            setTextColor(Color.BLACK)
+            textSize = 14f
+        }
+        val body = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(host.dp(20), host.dp(10), host.dp(20), host.dp(8))
+            addView(statusText)
+            if (clientIdInput != null) {
+                addView(clientIdInput, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = host.dp(8) })
+            }
+            addView(codeInput, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = host.dp(10) })
+            addView(pasteBtn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = host.dp(8) })
+        }
+
+        val dlg = show(
+            AlertDialog.Builder(host)
+                .setTitle(I18n.tr("Вход в Яндекс Диск", "Sign in to Yandex Disk"))
+                .setView(ScrollView(host).apply {
+                    overScrollMode = View.OVER_SCROLL_NEVER
+                    isVerticalScrollBarEnabled = false
+                    isScrollbarFadingEnabled = false
+                    addView(body)
+                })
+                .setNegativeButton(I18n.tr("Назад", "Back")) { _, _ ->
+                    cloud.clearPendingYandexCode()
+                    editCloudSync(draft)
+                }
+                .setNeutralButton(I18n.tr("Открыть Яндекс", "Open Yandex"), null)
+                .setPositiveButton(I18n.tr("Подтвердить код", "Confirm code"), null)
+        )
+        dlg.setOnCancelListener { cloud.clearPendingYandexCode() }
+        dlg.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            if (!cloud.isNetworkConnected()) {
+                notifyUser(I18n.tr("Включите Wi-Fi для входа в Яндекс", "Turn on Wi-Fi to sign in to Yandex"))
+                return@setOnClickListener
+            }
+            val cid = if (hasBuiltIn) builtInClientId else clientIdInput?.text?.toString()?.trim().orEmpty()
+            if (cid.isEmpty() || cid.any { it <= ' ' }) {
+                notifyUser(I18n.tr("Введите Client ID без пробелов", "Enter Client ID without spaces"))
+                return@setOnClickListener
+            }
+            val authUrl = try {
+                cloud.startYandexCodeAuth(cid, draft)
+            } catch (e: IllegalArgumentException) {
+                notifyUser(e.message ?: I18n.tr("Некорректный Client ID", "Invalid Client ID"))
+                return@setOnClickListener
+            }
+            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+            try {
+                host.startActivity(browserIntent)
+            } catch (_: ActivityNotFoundException) {
+                notifyUser(I18n.tr("На устройстве не найден браузер для входа", "No web browser found on this device"))
+            }
+        }
+
+        val confirmBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+        confirmBtn.setOnClickListener {
+            val code = codeInput.text.toString().filterNot { it.isWhitespace() }
+            if (code.length < 4) {
+                notifyUser(I18n.tr("Введите код подтверждения из браузера", "Enter the verification code from browser"))
+                return@setOnClickListener
+            }
+            if (!cloud.isNetworkConnected()) {
+                notifyUser(I18n.tr("Включите Wi-Fi для подтверждения кода", "Turn on Wi-Fi to verify the code"))
+                return@setOnClickListener
+            }
+            confirmBtn.isEnabled = false
+            statusText.text = I18n.tr("Проверяем код Яндекса…", "Verifying Yandex code…")
+            cloud.submitYandexCode(code) { delivery ->
+                if (host.isFinishing || host.isDestroyed) return@submitYandexCode
+                when (delivery) {
+                    is OAuthDelivery.Completed -> {
+                        dlg.dismiss()
+                        notifyUser(I18n.tr("Вход выполнен: Яндекс Диск", "Signed in: Yandex Disk"))
+                        editCloudSync(delivery.draft)
+                    }
+                    is OAuthDelivery.Failed -> {
+                        confirmBtn.isEnabled = true
+                        statusText.text = delivery.message
+                        notifyUser(delivery.message)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun launchBrowserOAuth(provider: CloudProvider, clientId: String, draft: CloudSyncConfig) {
+        if (!cloud.isNetworkConnected()) {
+            show(
+                AlertDialog.Builder(host)
+                    .setTitle(I18n.tr("Нет подключения к сети", "No internet connection"))
+                    .setMessage(I18n.tr("Включите Wi-Fi для входа через браузер", "Turn on Wi-Fi to sign in via browser"))
+                    .setPositiveButton(I18n.tr("Открыть Wi-Fi", "Open Wi-Fi")) { _, _ -> openWifi() }
+                    .setNegativeButton(I18n.tr("Назад", "Back")) { _, _ -> editCloudSync(draft) }
+            )
+            return
+        }
+        val authUrl = try {
+            cloud.startBrowserAuth(provider, clientId, draft)
+        } catch (e: Exception) {
+            notifyUser(e.message ?: I18n.tr("Не удалось подготовить вход через браузер", "Could not start browser sign-in"))
+            editCloudSync(draft)
+            return
+        }
+        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        try {
+            host.startActivity(browserIntent)
+        } catch (_: ActivityNotFoundException) {
+            notifyUser(I18n.tr("На устройстве не найден браузер для входа", "No web browser found on this device"))
+            editCloudSync(draft)
+        }
+    }
+
+    private fun editManualCredential(draft: CloudSyncConfig) {
+        val credInput = EditText(host).apply {
+            setSingleLine()
+            hint = if (draft.provider == CloudProvider.YANDEX_DISK) {
+                I18n.tr("OAuth-токен Яндекс Диска", "Yandex Disk OAuth token")
+            } else {
+                I18n.tr("API-ключ (AIza...) или OAuth-токен Google", "Google API key (AIza...) or OAuth token")
+            }
+            setText(draft.credential)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setTextColor(Color.BLACK)
+        }
+        val clientIdInput = EditText(host).apply {
+            setSingleLine()
+            hint = I18n.tr("OAuth Client ID (для входа через браузер, необязательно)", "OAuth Client ID (for browser sign-in, optional)")
+            setText(draft.clientIdFor())
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setTextColor(Color.BLACK)
+        }
+        val body = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(host.dp(20), host.dp(10), host.dp(20), host.dp(8))
+            addView(credInput)
+            addView(clientIdInput)
+        }
+        val dlg = show(
+            AlertDialog.Builder(host)
+                .setTitle(I18n.tr("Ключ или токен · ${draft.provider.displayName}", "Key or token · ${draft.provider.displayName}"))
+                .setView(body)
+                .setNegativeButton(I18n.tr("Отмена", "Cancel")) { _, _ -> editCloudSync(draft) }
+                .setPositiveButton(I18n.tr("Применить", "Apply")) { _, _ ->
+                    val cid = clientIdInput.text.toString().trim()
+                    val updated = when (draft.provider) {
+                        CloudProvider.YANDEX_DISK -> draft.copy(
+                            credential = CloudInputParser.cleanCredential(credInput.text.toString()),
+                            yandexClientId = cid
+                        )
+                        CloudProvider.GOOGLE_DRIVE -> draft.copy(
+                            credential = CloudInputParser.cleanCredential(credInput.text.toString()),
+                            googleClientId = cid
+                        )
+                    }
+                    editCloudSync(updated)
+                }
+        )
+        dlg.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
+    private fun openRemoteFolderBrowser(
+        draft: CloudSyncConfig,
+        stack: List<Pair<String, String>>
+    ) {
+        val current = stack.last()
+        show(
+            AlertDialog.Builder(host)
+                .setTitle("${draft.provider.displayName}: ${current.second}")
+                .setMessage(I18n.tr("Загрузка списка папок...", "Loading folders…"))
+                .setNegativeButton(I18n.tr("Назад", "Back")) { _, _ -> editCloudSync(draft) }
+        )
+        cloud.loadSubfolders(draft, current.first) { result ->
+            if (host.isFinishing || host.isDestroyed) return@loadSubfolders
+            when (result) {
+                is FolderBrowseResult.NetworkUnavailable -> {
+                    show(
+                        AlertDialog.Builder(host)
+                            .setTitle(I18n.tr("Нет подключения к сети", "No internet connection"))
+                            .setMessage(result.message)
+                            .setPositiveButton(I18n.tr("Открыть Wi-Fi", "Open Wi-Fi")) { _, _ -> openWifi() }
+                            .setNegativeButton(I18n.tr("Назад", "Back")) { _, _ -> editCloudSync(draft) }
+                    )
+                }
+                is FolderBrowseResult.Failure -> {
+                    show(
+                        AlertDialog.Builder(host)
+                            .setTitle(I18n.tr("Не удалось открыть папки", "Could not load folders"))
+                            .setMessage(result.message)
+                            .setPositiveButton(I18n.tr("Повторить", "Retry")) { _, _ -> openRemoteFolderBrowser(draft, stack) }
+                            .setNegativeButton(I18n.tr("Назад", "Back")) { _, _ -> editCloudSync(draft) }
+                    )
+                }
+                is FolderBrowseResult.Loaded -> {
+                    val activeDraft = result.updatedConfig
+                    val rows = mutableListOf<Pair<String, () -> Unit>>()
+                    if (stack.size > 1) {
+                        rows += I18n.tr("↑ Назад", "↑ Up") to {
+                            openRemoteFolderBrowser(activeDraft, stack.dropLast(1))
+                        }
+                    }
+                    for (folder in result.folders) {
+                        rows += "📁 ${folder.name}" to {
+                            openRemoteFolderBrowser(activeDraft, stack + (folder.id to folder.name))
+                        }
+                    }
+                    val builder = AlertDialog.Builder(host)
+                        .setTitle("${activeDraft.provider.displayName}: ${current.second}")
+                        .setNegativeButton(I18n.tr("Отмена", "Cancel")) { _, _ -> editCloudSync(activeDraft) }
+                        .setPositiveButton(I18n.tr("Выбрать эту папку", "Select this folder")) { _, _ ->
+                            val chosenRemote = if (
+                                activeDraft.provider == CloudProvider.YANDEX_DISK &&
+                                CloudInputParser.isYandexPublicLink(activeDraft.remoteFolder)
+                            ) {
+                                activeDraft.remoteFolder
+                            } else {
+                                current.first
+                            }
+                            editCloudSync(
+                                activeDraft.copy(
+                                    remoteFolder = chosenRemote,
+                                    remoteFolderLabel = current.second
+                                )
+                            )
+                        }
+                    if (rows.isEmpty()) {
+                        builder.setMessage(I18n.tr(
+                            "Подпапок нет. Нажмите «Выбрать эту папку», чтобы использовать текущую.",
+                            "No subfolders. Tap \"Select this folder\" to use the current folder."
+                        ))
+                    } else {
+                        builder.setItems(rows.map { it.first }.toTypedArray()) { _, idx ->
+                            rows[idx].second()
+                        }
+                    }
+                    show(builder)
+                }
+            }
+        }
+    }
+
+    companion object {
+        private const val REQUEST_CLOUD_FOLDER = 102
+        private val GOOGLE_OAUTH_GUIDE: String
+            get() = I18n.tr(
+                "Для входа через браузер укажите свой OAuth Client ID (Google Cloud Console, Drive API readonly, используется PKCE). Его нужно ввести один раз.",
+                "To sign in via browser, enter your OAuth Client ID (Google Cloud Console, Drive API readonly, PKCE). Only needed once."
+            )
+    }
+}

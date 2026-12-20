@@ -1,0 +1,4 @@
+<resources>
+    <string name="unsupported">Недоступно на этом устройстве</string>
+    <string name="access_denied">Система ограничила доступ</string>
+</resources>

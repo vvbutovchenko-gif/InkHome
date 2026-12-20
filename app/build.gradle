@@ -1,0 +1,86 @@
+plugins {
+    id 'com.android.application'
+}
+def localProps = new Properties()
+def localPropsFile = rootProject.file('local.properties')
+if (localPropsFile.isFile()) {
+    localPropsFile.withInputStream { localProps.load(it) }
+}
+def publicRelease = providers.gradleProperty('inkhome.publicRelease')
+    .map { it.equalsIgnoreCase('true') }
+    .getOrElse(false)
+def yandexClientIdProp = publicRelease ? '' : (providers.gradleProperty('inkhome.yandexClientId').orNull
+    ?: localProps.getProperty('inkhome.yandexClientId')
+    ?: localProps.getProperty('YandexClientID')
+    ?: localProps.getProperty('ClientID')
+    ?: '').trim()
+def yandexClientSecretProp = publicRelease ? '' : (providers.gradleProperty('inkhome.yandexClientSecret').orNull
+    ?: localProps.getProperty('inkhome.yandexClientSecret')
+    ?: localProps.getProperty('YandexClientSecret')
+    ?: localProps.getProperty('Client_Secret')
+    ?: '').trim()
+def googleClientIdProp = publicRelease ? '' : (providers.gradleProperty('inkhome.googleClientId').orNull
+    ?: localProps.getProperty('inkhome.googleClientId')
+    ?: localProps.getProperty('GoogleClientID')
+    ?: '').trim()
+def googleClientSecretProp = publicRelease ? '' : (providers.gradleProperty('inkhome.googleClientSecret').orNull
+    ?: localProps.getProperty('inkhome.googleClientSecret')
+    ?: localProps.getProperty('GoogleClientSecret')
+    ?: '').trim()
+def supportEmailProp = (providers.gradleProperty('inkhome.supportEmail').orNull
+    ?: localProps.getProperty('inkhome.supportEmail')
+    ?: localProps.getProperty('SupportEmail')
+    ?: 'vvbutovchenko@gmail.com').trim()
+
+android {
+    namespace = 'app.inkhome'
+    compileSdk = 37
+    buildFeatures {
+        buildConfig = true
+    }
+    defaultConfig {
+        applicationId = 'app.inkhome'
+        minSdk = 28
+        // targetSdk 28 enables direct 1-tap WifiManager.setWifiEnabled() on Android 11 (Meebook E6).
+        targetSdk = 28
+        versionCode = 49
+        versionName = '1.1.0'
+        buildConfigField 'String', 'YANDEX_CLIENT_ID', "\"${yandexClientIdProp.replace('\\', '\\\\').replace('"', '\\"')}\""
+        buildConfigField 'String', 'YANDEX_CLIENT_SECRET', "\"${yandexClientSecretProp.replace('\\', '\\\\').replace('"', '\\"')}\""
+        buildConfigField 'String', 'GOOGLE_CLIENT_ID', "\"${googleClientIdProp.replace('\\', '\\\\').replace('"', '\\"')}\""
+        buildConfigField 'String', 'GOOGLE_CLIENT_SECRET', "\"${googleClientSecretProp.replace('\\', '\\\\').replace('"', '\\"')}\""
+        buildConfigField 'String', 'SUPPORT_EMAIL', "\"${supportEmailProp.replace('\\', '\\\\').replace('"', '\\"')}\""
+    }
+    lint {
+        disable 'ExpiredTargetSdkVersion'
+    }
+    signingConfigs {
+        release {
+            def storePath = providers.gradleProperty('inkhome.storeFile').orNull
+            if (storePath) {
+                storeFile = file(storePath)
+                storePassword = providers.gradleProperty('inkhome.storePassword').getOrElse('')
+                keyAlias = providers.gradleProperty('inkhome.keyAlias').getOrElse('')
+                keyPassword = providers.gradleProperty('inkhome.keyPassword').getOrElse('')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig = providers.gradleProperty('inkhome.storeFile').isPresent()
+                ? signingConfigs.release
+                : signingConfigs.debug
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+dependencies {
+    implementation project(':core:contracts')
+    testImplementation 'junit:junit:4.13.2'
+}

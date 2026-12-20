@@ -1,0 +1,16 @@
+# Copy this file to local.properties (which is git-ignored) and fill in your values.
+# Never commit local.properties or real OAuth credentials to Git.
+
+sdk.dir=/path/to/Android/Sdk
+
+# Optional: OAuth credentials for built-in Yandex Disk & Google Drive sync
+# Yandex OAuth app (verification_code flow): https://oauth.yandex.ru/
+YandexClientID=
+YandexClientSecret=
+
+# Google Cloud OAuth 2.0 Client ID (Desktop app / loopback flow): https://console.cloud.google.com/
+GoogleClientID=
+GoogleClientSecret=
+
+# Optional: override default support email shown in Diagnostics
+# SupportEmail=vvbutovchenko@gmail.com

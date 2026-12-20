@@ -1,0 +1,84 @@
+# InkHome
+
+**[Русский](README.md)** · **[English](README.en.md)**
+
+A lightweight, high-contrast **Android launcher built specifically for E-Ink e-readers** — originally crafted for **Meebook E6 (MEE OS, Android 11 / API 30)** and compatible with other Android E-Ink devices (**Meebook / Boyue**, **Onyx BOOX**, **Bigme**, **PocketBook Android**, and generic Android 9–15 readers).
+
+Zero animations, zero background services, zero telemetry, and no bloated stock UI — just your books, library, frontlight & E-Ink refresh controls, 1-tap Wi-Fi, and built-in cloud sync.
+
+---
+
+## Why This Project Exists
+
+> Hi! I'm **spartan327**.
+>
+> The idea behind **InkHome** was born right after buying an e-reader: my wife really disliked the stock launcher — it felt like it was built by people who had never actually used an e-reader. I felt I had to do something about it. In short, this project was spontaneous yet necessary, made for my beloved wife, to whom I am deeply grateful. =)
+>
+> Although I'm not a software engineer by degree or primary profession, I have a technical mindset and work in IT (system administration / DevOps). So I decided to bring AI tools (**Codex** and **Gemini**) into the implementation — since they are remarkably good at this today — which allowed me to focus on the UX/UI experience and carefully design the system side of the app.
+
+---
+
+## E-Ink Screenshots (Meebook E6)
+
+| Home Shelf | Library | Screen Controls | InkHome Settings |
+| :---: | :---: | :---: | :---: |
+| ![Home Shelf](docs/screenshots/home.png) | ![Library](docs/screenshots/library.png) | ![Screen Controls](docs/screenshots/screen.png) | ![InkHome Settings](docs/screenshots/settings.png) |
+
+---
+
+## Key Features
+
+- **Recent Books Shelf:** Three clean E-Ink layouts (*1 Large + 2*, *Single Book*, *3 in a Row*), sharp covers, and direct opening in your preferred reader app (`AlReaderX`, `KOReader`, stock `MEE OS` reader, etc.) supporting `.epub`, `.fb2`, `.fb2.zip`, `.pdf`, `.djvu`, `.mobi`, and `.txt`.
+- **Local Library (SAF):** Attach one or more book folders with zero broad storage permissions; search, sort, and use the per-book **`⋮`** menu (*Open*, *Book info*, safe SAF *Delete file* with confirmation).
+- **Built-in Cloud Sync (Yandex Disk + Google Drive):**
+  - Browser-based OAuth 2.0 + PKCE (`S256`) sign-in, plus public Yandex Disk link sync without login.
+  - **One-tap dual-cloud sync** supporting either a shared or separate local folders on your reader.
+  - No third-party sync apps required and `0` background services.
+- **E-Ink Display & Wi-Fi Controls:**
+  - Direct **1-tap Wi-Fi toggle** right on the Home screen (long-press opens Wi-Fi networks).
+  - Frontlight slider synchronized live with the system shade.
+  - Instant hardware E-Ink full refresh (`↻`) and MEE OS system refresh frequency integration.
+- **Two Independent Wallpapers:** Prepare crisp monochrome PNGs for Sleep and Power-Off screens (*Fit* / *Crop*, from book covers or your own images) matched to your reader's native portrait resolution without modifying originals.
+- **Multi-Reader Device Profiles:** Native integration for **Meebook E6 (MEE OS)** plus graceful Android profiles for **Meebook/Boyue**, **Onyx BOOX**, **Bigme**, **PocketBook Android**, and generic Android E-Ink devices.
+- **Opt-In Crash Diagnostics:** Strictly disabled by default; when enabled, stores a single secret-sanitized crash report locally for manual email/share export.
+- **Bilingual Interface (RU / EN):** Follows system language (Russian → Russian; English or any other system language → English fallback) with an explicit **System / Русский / English** selector in Settings.
+
+---
+
+## Building from Source
+
+Requirements: **JDK 17**, **Android SDK** (`compileSdk 37`, `minSdk 28`).
+
+1. Clone the repository and copy the local config template:
+   ```bash
+   cp local.properties.example local.properties
+   ```
+2. Set `sdk.dir` in `local.properties`.
+3. *(Optional, for built-in cloud sync)* Add your own OAuth credentials in `local.properties` (git-ignored, never committed):
+   - **Yandex Disk:** Create an OAuth app at [oauth.yandex.ru](https://oauth.yandex.ru/) (`verification_code` flow, `cloud_disk:read`) and set `YandexClientID` & `YandexClientSecret`.
+   - **Google Drive:** Create a **Desktop app** OAuth 2.0 Client ID in [Google Cloud Console](https://console.cloud.google.com/) (`drive.readonly`) and set `GoogleClientID` & `GoogleClientSecret`.
+4. Run unit tests, Lint, and build the release APK:
+   ```bash
+   ./gradlew testDebugUnitTest :core:contracts:test lintDebug assembleRelease
+   ```
+   Output APK: `app/build/outputs/apk/release/app-release.apk`.
+
+> **Note about GitHub Releases APKs:** Public release APKs are built with `-Pinkhome.publicRelease=true` (no personal OAuth credentials embedded). **Yandex Disk public link sync** works out of the box without login; for private Yandex Disk / Google Drive accounts, enter your own OAuth Client ID in Sync settings or build from source with `local.properties`.
+
+---
+
+## Issues & Contact
+
+- **Preferred:** Open a GitHub Issue in this repository (attach the sanitized system summary from *InkHome Settings → Diagnostics*).
+- **Email for crash reports:** `vvbutovchenko@gmail.com` (please keep **`InkHome`** in the subject line — the built-in Diagnostics button sets it automatically).
+
+---
+
+## License & Attribution
+
+InkHome is open-source software licensed under the **[MIT License](LICENSE)**.
+
+Free to use, modify, and redistribute while preserving the copyright and attribution notice (see [AUTHORS.md](AUTHORS.md)):
+
+- **spartan327** — Author of the idea, product owner, UX/UI direction & system requirements.
+- **Google Gemini (Antigravity)** & **OpenAI Codex** — Primary engineering, architecture, tests & integration.

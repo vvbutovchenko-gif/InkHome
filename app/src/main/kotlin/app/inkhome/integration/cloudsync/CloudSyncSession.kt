@@ -1,0 +1,541 @@
+package app.inkhome.integration.cloudsync
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import android.util.Log
+import app.inkhome.data.catalog.LibraryIO
+import app.inkhome.data.catalog.LocalCatalog
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal sealed interface OAuthDelivery {
+    data class Completed(val draft: CloudSyncConfig) : OAuthDelivery
+    data class Failed(val draft: CloudSyncConfig, val message: String) : OAuthDelivery
+}
+
+internal sealed interface FolderBrowseResult {
+    data class Loaded(val folders: List<CloudFolderEntry>, val updatedConfig: CloudSyncConfig) : FolderBrowseResult
+    data class NetworkUnavailable(val message: String) : FolderBrowseResult
+    data class Failure(val message: String) : FolderBrowseResult
+}
+
+/**
+ * Process-scoped manual cloud sync session (Yandex Disk & Google Drive).
+ * Handles browser OAuth 2.0 (Yandex token + Google PKCE/refresh), visual folder
+ * browsing, one-way SAF downloads, and local catalog refresh.
+ * Zero background services, zero polling, explicit cancellation support.
+ */
+internal class CloudSyncSession private constructor(context: Context) {
+    private val appContext = context.applicationContext
+    private val debug = (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    private val store = SharedPrefsCloudSyncStore(appContext)
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private val running = AtomicBoolean(false)
+    private val cancelled = AtomicBoolean(false)
+
+    private val httpClient = HttpsUrlCloudHttpClient()
+    private val yandexClient = YandexDiskClient(httpClient)
+    private val googleClient = GoogleDriveClient(httpClient)
+    private val engine = CloudSyncEngine(
+        yandexClient = yandexClient,
+        googleClient = googleClient,
+        localTarget = SafLocalSyncTarget(appContext),
+        isNetworkAvailable = ::isNetworkConnected,
+        refreshCatalog = { uri -> attachAndRefreshCatalogs(listOf(uri)) },
+        refreshAccessToken = ::refreshCloudAccessToken,
+        refreshCatalogs = ::attachAndRefreshCatalogs
+    )
+
+    private val authLock = Any()
+    private var pendingOAuth: OAuthPendingRequest? = null
+    private var pendingAuthDraft: CloudSyncConfig? = null
+    private var pendingDelivery: OAuthDelivery? = null
+    private var authListener: ((OAuthDelivery) -> Unit)? = null
+    private var activeLoopbackServer: LoopbackOAuthServer? = null
+
+    fun loadConfig(): CloudSyncConfig = store.load()
+
+    fun loadProviderConfig(provider: CloudProvider): CloudSyncConfig = store.load(provider)
+
+    fun loadAllConfigs(): List<CloudSyncConfig> = store.loadAll()
+
+    fun loadActiveConfigs(): List<CloudSyncConfig> =
+        store.loadAll().filter { it.enabled && it.isConfigured }
+
+    fun loadProviderDraft(provider: CloudProvider, base: CloudSyncConfig): CloudSyncConfig =
+        store.loadForProvider(provider, base)
+
+    fun saveConfig(config: CloudSyncConfig): String? {
+        val err = CloudInputParser.validateConfig(config)
+        if (err != null) return err
+        store.save(config)
+        trace("saved provider=${config.provider.name} enabled=${config.enabled} local=${config.localFolderLabel.ifBlank { "set" }}")
+        return null
+    }
+
+    fun clearProviderConfig(provider: CloudProvider) {
+        store.clearProvider(provider)
+        trace("cleared provider=${provider.name}")
+    }
+
+    fun saveClientIdOnly(provider: CloudProvider, clientId: String) {
+        val current = store.load()
+        val updated = when (provider) {
+            CloudProvider.YANDEX_DISK -> current.copy(yandexClientId = clientId.trim())
+            CloudProvider.GOOGLE_DRIVE -> current.copy(googleClientId = clientId.trim())
+        }
+        store.save(updated)
+    }
+
+    fun clearConfig() {
+        store.clear()
+        trace("cleared")
+    }
+
+    fun isRunning(): Boolean = running.get()
+
+    fun cancel() {
+        cancelled.set(true)
+    }
+
+    fun isNetworkConnected(): Boolean {
+        val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return false
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    fun setAuthListener(listener: ((OAuthDelivery) -> Unit)?) {
+        val delivery = synchronized(authLock) {
+            authListener = listener
+            if (listener != null) {
+                pendingDelivery.also { pendingDelivery = null }
+            } else {
+                null
+            }
+        }
+        if (delivery != null && listener != null) {
+            main.post { listener(delivery) }
+        }
+    }
+
+    fun builtInClientId(provider: CloudProvider): String = when (provider) {
+        CloudProvider.YANDEX_DISK -> app.inkhome.BuildConfig.YANDEX_CLIENT_ID.trim()
+        CloudProvider.GOOGLE_DRIVE -> app.inkhome.BuildConfig.GOOGLE_CLIENT_ID.trim()
+    }
+
+    fun pendingYandexCodeDraft(): CloudSyncConfig? = synchronized(authLock) {
+        if (pendingOAuth?.provider == CloudProvider.YANDEX_DISK) pendingAuthDraft else null
+    }
+
+    fun clearPendingYandexCode() {
+        synchronized(authLock) {
+            if (pendingOAuth?.provider == CloudProvider.YANDEX_DISK) {
+                pendingOAuth = null
+                pendingAuthDraft = null
+            }
+        }
+    }
+
+    fun startYandexCodeAuth(clientId: String, draft: CloudSyncConfig): String {
+        val (pending, authUrl) = CloudOAuthFlow.startYandexVerificationCodeAuth(clientId)
+        val updatedDraft = draft.copy(provider = CloudProvider.YANDEX_DISK, yandexClientId = clientId.trim())
+        if (builtInClientId(CloudProvider.YANDEX_DISK).isEmpty()) {
+            saveClientIdOnly(CloudProvider.YANDEX_DISK, clientId)
+        }
+        synchronized(authLock) {
+            pendingOAuth = pending
+            pendingAuthDraft = updatedDraft
+            pendingDelivery = null
+        }
+        trace("oauth_code_start provider=YANDEX_DISK")
+        return authUrl
+    }
+
+    fun submitYandexCode(code: String, onDone: (OAuthDelivery) -> Unit) {
+        val (pending, draft) = synchronized(authLock) {
+            val p = pendingOAuth
+            val d = pendingAuthDraft ?: store.load()
+            p to d
+        }
+        if (pending == null || pending.provider != CloudProvider.YANDEX_DISK) {
+            main.post { onDone(OAuthDelivery.Failed(draft, "Сначала нажмите «Открыть Яндекс» для получения кода")) }
+            return
+        }
+        worker.execute {
+            val exchanged = CloudOAuthFlow.exchangeYandexCode(
+                http = httpClient,
+                pending = pending,
+                rawCode = code,
+                clientSecret = app.inkhome.BuildConfig.YANDEX_CLIENT_SECRET
+            )
+            val delivery = when (exchanged) {
+                is OAuthTokenResult.Success -> {
+                    synchronized(authLock) {
+                        pendingOAuth = null
+                        pendingAuthDraft = null
+                    }
+                    val nextRefresh = exchanged.refreshToken ?: draft.refreshToken
+                    store.saveProviderAuth(
+                        provider = CloudProvider.YANDEX_DISK,
+                        credential = exchanged.accessToken,
+                        refreshToken = nextRefresh,
+                        clientId = if (builtInClientId(CloudProvider.YANDEX_DISK).isEmpty()) pending.clientId else ""
+                    )
+                    trace("oauth_code_exchanged provider=YANDEX_DISK hasRefresh=${exchanged.refreshToken != null}")
+                    OAuthDelivery.Completed(
+                        draft.copy(
+                            provider = CloudProvider.YANDEX_DISK,
+                            credential = exchanged.accessToken,
+                            refreshToken = nextRefresh
+                        )
+                    )
+                }
+                is OAuthTokenResult.Failure -> {
+                    trace("oauth_yandex_code_failed")
+                    OAuthDelivery.Failed(draft, exchanged.message)
+                }
+            }
+            main.post { onDone(delivery) }
+        }
+    }
+
+    fun startBrowserAuth(provider: CloudProvider, clientId: String, draft: CloudSyncConfig): String {
+        val oldServer = synchronized(authLock) {
+            activeLoopbackServer.also { activeLoopbackServer = null }
+        }
+        oldServer?.close()
+
+        if (provider == CloudProvider.GOOGLE_DRIVE) {
+            val server = try {
+                LoopbackOAuthServer()
+            } catch (_: Exception) {
+                throw IllegalStateException("Не удалось открыть локальный порт для входа в Google")
+            }
+            val (pending, authUrl) = try {
+                CloudOAuthFlow.startGoogleLoopbackAuth(clientId, server.port)
+            } catch (e: Exception) {
+                server.close()
+                throw e
+            }
+            val updatedDraft = draft.copy(
+                provider = CloudProvider.GOOGLE_DRIVE,
+                googleClientId = if (builtInClientId(CloudProvider.GOOGLE_DRIVE).isEmpty()) clientId.trim() else draft.googleClientId
+            )
+            if (builtInClientId(CloudProvider.GOOGLE_DRIVE).isEmpty()) {
+                saveClientIdOnly(CloudProvider.GOOGLE_DRIVE, clientId)
+            }
+            synchronized(authLock) {
+                pendingOAuth = pending
+                pendingAuthDraft = updatedDraft
+                pendingDelivery = null
+                activeLoopbackServer = server
+            }
+            server.startAsync(
+                onCallbackUri = { uri -> handleOAuthCallback(uri) },
+                onTimeoutOrClosed = {
+                    synchronized(authLock) {
+                        if (activeLoopbackServer === server) {
+                            activeLoopbackServer = null
+                        }
+                    }
+                }
+            )
+            trace("oauth_loopback_start provider=GOOGLE_DRIVE")
+            return authUrl
+        }
+
+        val (pending, authUrl) = CloudOAuthFlow.startAuth(provider, clientId)
+        val updatedDraft = draft.copy(provider = provider, yandexClientId = clientId.trim())
+        saveClientIdOnly(provider, clientId)
+        synchronized(authLock) {
+            pendingOAuth = pending
+            pendingAuthDraft = updatedDraft
+            pendingDelivery = null
+        }
+        trace("oauth_start provider=${provider.name}")
+        return authUrl
+    }
+
+    fun handleOAuthCallback(rawUri: String) {
+        val (pending, draft, serverToClose) = synchronized(authLock) {
+            val p = pendingOAuth
+            val d = pendingAuthDraft ?: store.load()
+            val s = activeLoopbackServer
+            pendingOAuth = null
+            activeLoopbackServer = null
+            Triple(p, d, s)
+        }
+        serverToClose?.close()
+        val parsed = CloudOAuthFlow.parseCallback(rawUri, pending)
+        when (parsed) {
+            is OAuthCallbackResult.TokenReady -> {
+                val updated = draft.copy(
+                    provider = parsed.provider,
+                    credential = parsed.accessToken,
+                    refreshToken = ""
+                )
+                store.saveProviderAuth(parsed.provider, parsed.accessToken, "")
+                trace("oauth_token_ready provider=${parsed.provider.name}")
+                deliverAuth(OAuthDelivery.Completed(updated))
+            }
+            is OAuthCallbackResult.AuthorizationCode -> {
+                val p = pending ?: run {
+                    deliverAuth(OAuthDelivery.Failed(draft, "Сессия авторизации истекла"))
+                    return
+                }
+                worker.execute {
+                    val exchanged = CloudOAuthFlow.exchangeGoogleCode(
+                        http = httpClient,
+                        pending = p,
+                        code = parsed.code,
+                        clientSecret = app.inkhome.BuildConfig.GOOGLE_CLIENT_SECRET
+                    )
+                    val delivery = when (exchanged) {
+                        is OAuthTokenResult.Success -> {
+                            val nextRefresh = exchanged.refreshToken ?: draft.refreshToken
+                            store.saveProviderAuth(
+                                provider = CloudProvider.GOOGLE_DRIVE,
+                                credential = exchanged.accessToken,
+                                refreshToken = nextRefresh,
+                                clientId = if (builtInClientId(CloudProvider.GOOGLE_DRIVE).isEmpty()) p.clientId else ""
+                            )
+                            trace("oauth_code_exchanged provider=GOOGLE_DRIVE hasRefresh=${exchanged.refreshToken != null}")
+                            OAuthDelivery.Completed(
+                                draft.copy(
+                                    provider = CloudProvider.GOOGLE_DRIVE,
+                                    credential = exchanged.accessToken,
+                                    refreshToken = nextRefresh
+                                )
+                            )
+                        }
+                        is OAuthTokenResult.Failure -> {
+                            trace("oauth_code_failed")
+                            OAuthDelivery.Failed(draft, exchanged.message)
+                        }
+                    }
+                    deliverAuth(delivery)
+                }
+            }
+            is OAuthCallbackResult.Error -> {
+                trace("oauth_error")
+                deliverAuth(OAuthDelivery.Failed(draft, parsed.message))
+            }
+        }
+    }
+
+    private fun deliverAuth(delivery: OAuthDelivery) {
+        val listener = synchronized(authLock) {
+            pendingAuthDraft = null
+            val current = authListener
+            if (current == null) {
+                pendingDelivery = delivery
+            }
+            current
+        }
+        if (listener != null) {
+            main.post { listener(delivery) }
+        }
+    }
+
+    fun loadSubfolders(
+        config: CloudSyncConfig,
+        parentId: String,
+        onResult: (FolderBrowseResult) -> Unit
+    ) {
+        if (!isNetworkConnected()) {
+            onResult(FolderBrowseResult.NetworkUnavailable("Нет подключения к сети. Включите Wi-Fi"))
+            return
+        }
+        worker.execute {
+            val client: CloudProviderClient = when (config.provider) {
+                CloudProvider.YANDEX_DISK -> yandexClient
+                CloudProvider.GOOGLE_DRIVE -> googleClient
+            }
+            var active = config
+            val result = try {
+                val folders = try {
+                    client.listSubfolders(active, parentId)
+                } catch (e: CloudApiException) {
+                    if (e.httpStatus == 401 && active.refreshToken.isNotBlank()) {
+                        val refreshed = refreshCloudAccessToken(active) { false } ?: throw e
+                        active = refreshed
+                        client.listSubfolders(active, parentId)
+                    } else {
+                        throw e
+                    }
+                }
+                FolderBrowseResult.Loaded(folders, active)
+            } catch (e: CloudApiException) {
+                FolderBrowseResult.Failure(e.userMessage)
+            } catch (_: Exception) {
+                FolderBrowseResult.Failure("Не удалось загрузить список папок")
+            }
+            main.post { onResult(result) }
+        }
+    }
+
+    fun persistFolderChoice(uri: Uri): Pair<String, String>? {
+        if (!DocumentsContract.isTreeUri(uri)) return null
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        return try {
+            appContext.contentResolver.takePersistableUriPermission(uri, flags)
+            val label = formatFolderLabel(uri)
+            uri.toString() to label
+        } catch (_: SecurityException) {
+            null
+        } catch (_: RuntimeException) {
+            null
+        }
+    }
+
+    fun rescanLocalBooks(onDone: (String) -> Unit) {
+        LibraryIO.submit {
+            val message = try {
+                val counts = LocalCatalog.get(appContext).rescan()
+                if (counts.offline > 0) {
+                    "Проверка завершена. Недоступно папок: ${counts.offline}"
+                } else {
+                    "Библиотека обновлена (новых: ${counts.added}, изменено: ${counts.updated})"
+                }
+            } catch (_: Exception) {
+                "Ошибка проверки библиотеки"
+            }
+            main.post { onDone(message) }
+        }
+    }
+
+    fun startSync(
+        onlyProvider: CloudProvider? = null,
+        onProgress: (CloudSyncProgress) -> Unit,
+        onFinished: (CloudSyncOutcome) -> Unit
+    ): Boolean {
+        if (!running.compareAndSet(false, true)) return false
+        cancelled.set(false)
+        val targets = if (onlyProvider != null) {
+            listOf(store.load(onlyProvider))
+        } else {
+            loadActiveConfigs().ifEmpty { listOf(store.load()) }
+        }
+        trace("start providers=${targets.joinToString(",") { it.provider.name }}")
+        worker.execute {
+            val outcome = try {
+                engine.syncAll(
+                    configs = targets,
+                    isCancelled = { cancelled.get() },
+                    onProgress = { progress ->
+                        main.post { onProgress(progress) }
+                    }
+                )
+            } catch (_: Exception) {
+                CloudSyncOutcome.Failure("Непредвиденная ошибка синхронизации")
+            } finally {
+                running.set(false)
+            }
+            trace("done outcome=${outcome.javaClass.simpleName}")
+            main.post { onFinished(outcome) }
+        }
+        return true
+    }
+
+    private fun refreshCloudAccessToken(
+        config: CloudSyncConfig,
+        isCancelled: () -> Boolean
+    ): CloudSyncConfig? {
+        val refresh = config.refreshToken.trim()
+        if (refresh.isEmpty()) return null
+        val clientId = builtInClientId(config.provider).ifBlank { config.clientIdFor(config.provider).trim() }
+        if (clientId.isEmpty()) return null
+        val res = when (config.provider) {
+            CloudProvider.YANDEX_DISK -> CloudOAuthFlow.refreshYandexToken(
+                http = httpClient,
+                clientId = clientId,
+                refreshToken = refresh,
+                clientSecret = app.inkhome.BuildConfig.YANDEX_CLIENT_SECRET,
+                isCancelled = isCancelled
+            )
+            CloudProvider.GOOGLE_DRIVE -> CloudOAuthFlow.refreshGoogleToken(
+                http = httpClient,
+                clientId = clientId,
+                refreshToken = refresh,
+                clientSecret = app.inkhome.BuildConfig.GOOGLE_CLIENT_SECRET,
+                isCancelled = isCancelled
+            )
+        }
+        if (res !is OAuthTokenResult.Success) return null
+        val updated = config.copy(
+            credential = res.accessToken,
+            refreshToken = res.refreshToken ?: config.refreshToken
+        )
+        store.saveProviderAuth(
+            provider = config.provider,
+            credential = updated.credential,
+            refreshToken = updated.refreshToken
+        )
+        if (store.load().provider == config.provider) {
+            store.save(updated)
+        }
+        trace("oauth_refreshed provider=${config.provider.name}")
+        return updated
+    }
+
+    private fun attachAndRefreshCatalogs(treeUris: List<String>): CatalogRefreshSummary {
+        val latch = CountDownLatch(1)
+        var summary = CatalogRefreshSummary(updated = false, message = "Не удалось обновить каталог")
+        LibraryIO.submit {
+            try {
+                val catalog = LocalCatalog.get(appContext)
+                for (treeUri in treeUris.distinct()) {
+                    val parsed = Uri.parse(treeUri)
+                    if (DocumentsContract.isTreeUri(parsed)) {
+                        runCatching { catalog.attach(parsed) }
+                    }
+                }
+                val counts = catalog.rescan()
+                summary = if (counts.offline > 0) {
+                    CatalogRefreshSummary(updated = true, message = "Недоступно папок: ${counts.offline}")
+                } else {
+                    CatalogRefreshSummary(updated = true, message = null)
+                }
+            } catch (_: Exception) {
+                summary = CatalogRefreshSummary(updated = false, message = "Ошибка обновления библиотеки")
+            } finally {
+                latch.countDown()
+            }
+        }
+        latch.await(30, TimeUnit.SECONDS)
+        return summary
+    }
+
+    private fun formatFolderLabel(uri: Uri): String {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull().orEmpty()
+        val afterColon = docId.substringAfter(':', docId).trim('/')
+        return afterColon.ifBlank { "Папка устройства" }
+    }
+
+    private fun trace(msg: String) {
+        if (debug) Log.d(TAG, msg)
+    }
+
+    companion object {
+        private const val TAG = "InkHomeCloudSync"
+
+        @Volatile
+        private var instance: CloudSyncSession? = null
+
+        fun get(context: Context): CloudSyncSession =
+            instance ?: synchronized(this) {
+                instance ?: CloudSyncSession(context.applicationContext).also { instance = it }
+            }
+    }
+}
