@@ -39,7 +39,7 @@ Zero animations, zero background services, zero telemetry, and no bloated stock 
   - Direct **1-tap Wi-Fi toggle** right on the Home screen (long-press opens Wi-Fi networks).
   - Frontlight slider synchronized live with the system shade.
   - Instant hardware E-Ink full refresh (`↻`) and MEE OS system refresh frequency integration.
-- **Dynamic Sleep & Power-Off Wallpapers:** Independent modes for **Sleep** (*Custom Image* / *Current Book Cover* / *Current Page* via MEE OS transparent standby) and **Power-Off** (*Custom Image* / *Current Book Cover*), preparing crisp monochrome PNGs matched to your reader's native portrait resolution without modifying originals.
+- **Dynamic Sleep & Power-Off Wallpapers:** Independent modes for **Sleep** (*Custom Image* / *Current Book Cover* / *Current Page* via MEE OS transparent standby) and **Power-Off** (*Custom Image* / *Current Book Cover*), preparing crisp monochrome PNGs matched to your reader's native portrait resolution without modifying originals. See the illustrated setup guide in [docs/WALLPAPER-SETUP.en.md](docs/WALLPAPER-SETUP.en.md).
 - **Cold-Boot Reading Resume:** Optional one-shot auto-resume of the last actively read book after a full power-off and power-on (`BOOT_COUNT` guarded, zero boot loops, toggleable in *Power & buttons*).
 - **Multi-Reader Device Profiles:** Native integration for **Meebook E6 (MEE OS)** plus graceful Android profiles for **Meebook/Boyue**, **Onyx BOOX**, **Bigme**, **PocketBook Android**, and generic Android E-Ink devices.
 - **Opt-In Crash Diagnostics:** Strictly disabled by default; when enabled, stores a single secret-sanitized crash report locally for manual email/share export.
