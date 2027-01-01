@@ -9,7 +9,8 @@ if (localPropsFile.isFile()) {
 def publicRelease = providers.gradleProperty('inkhome.publicRelease')
     .map { it.equalsIgnoreCase('true') }
     .getOrElse(false)
-def yandexClientIdProp = publicRelease ? '' : (providers.gradleProperty('inkhome.yandexClientId').orNull
+// Public OAuth Client IDs (no secrets, RFC 8252 PKCE / Android native clients) are safe to embed in public releases.
+def yandexClientIdProp = (providers.gradleProperty('inkhome.yandexClientId').orNull
     ?: localProps.getProperty('inkhome.yandexClientId')
     ?: localProps.getProperty('YandexClientID')
     ?: localProps.getProperty('ClientID')
@@ -19,6 +20,10 @@ def yandexClientSecretProp = publicRelease ? '' : (providers.gradleProperty('ink
     ?: localProps.getProperty('YandexClientSecret')
     ?: localProps.getProperty('Client_Secret')
     ?: '').trim()
+def googleAndroidClientIdProp = (providers.gradleProperty('inkhome.googleAndroidClientId').orNull
+    ?: localProps.getProperty('inkhome.googleAndroidClientId')
+    ?: localProps.getProperty('GoogleAndroidClientID')
+    ?: '').trim()
 def googleClientIdProp = publicRelease ? '' : (providers.gradleProperty('inkhome.googleClientId').orNull
     ?: localProps.getProperty('inkhome.googleClientId')
     ?: localProps.getProperty('GoogleClientID')
@@ -27,6 +32,9 @@ def googleClientSecretProp = publicRelease ? '' : (providers.gradleProperty('ink
     ?: localProps.getProperty('inkhome.googleClientSecret')
     ?: localProps.getProperty('GoogleClientSecret')
     ?: '').trim()
+def googleAndroidOAuthSchemeProp = googleAndroidClientIdProp.endsWith('.apps.googleusercontent.com')
+    ? "com.googleusercontent.apps.${googleAndroidClientIdProp.substring(0, googleAndroidClientIdProp.length() - '.apps.googleusercontent.com'.length())}"
+    : 'inkhome-google-oauth-disabled'
 def supportEmailProp = (providers.gradleProperty('inkhome.supportEmail').orNull
     ?: localProps.getProperty('inkhome.supportEmail')
     ?: localProps.getProperty('SupportEmail')
@@ -43,13 +51,15 @@ android {
         minSdk = 28
         // targetSdk 28 enables direct 1-tap WifiManager.setWifiEnabled() on Android 11 (Meebook E6).
         targetSdk = 28
-        versionCode = 54
-        versionName = '1.3.2'
+        versionCode = 55
+        versionName = '1.4.0'
         buildConfigField 'String', 'YANDEX_CLIENT_ID', "\"${yandexClientIdProp.replace('\\', '\\\\').replace('"', '\\"')}\""
         buildConfigField 'String', 'YANDEX_CLIENT_SECRET', "\"${yandexClientSecretProp.replace('\\', '\\\\').replace('"', '\\"')}\""
+        buildConfigField 'String', 'GOOGLE_ANDROID_CLIENT_ID', "\"${googleAndroidClientIdProp.replace('\\', '\\\\').replace('"', '\\"')}\""
         buildConfigField 'String', 'GOOGLE_CLIENT_ID', "\"${googleClientIdProp.replace('\\', '\\\\').replace('"', '\\"')}\""
         buildConfigField 'String', 'GOOGLE_CLIENT_SECRET', "\"${googleClientSecretProp.replace('\\', '\\\\').replace('"', '\\"')}\""
         buildConfigField 'String', 'SUPPORT_EMAIL', "\"${supportEmailProp.replace('\\', '\\\\').replace('"', '\\"')}\""
+        manifestPlaceholders = [googleAndroidOAuthScheme: googleAndroidOAuthSchemeProp]
     }
     lint {
         disable 'ExpiredTargetSdkVersion'

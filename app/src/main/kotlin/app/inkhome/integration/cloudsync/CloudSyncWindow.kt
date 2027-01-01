@@ -47,8 +47,7 @@ internal class CloudSyncWindow(
         if (dialog == null) {
             val yandexDraft = cloud.pendingYandexCodeDraft()
             if (yandexDraft != null) {
-                val cid = cloud.builtInClientId(CloudProvider.YANDEX_DISK)
-                    .ifBlank { yandexDraft.yandexClientId.trim() }
+                val cid = cloud.effectiveClientId(CloudProvider.YANDEX_DISK, yandexDraft)
                 openYandexCodeSignIn(yandexDraft, cid)
             }
         }
@@ -153,17 +152,24 @@ internal class CloudSyncWindow(
     private fun showOptionsMenu() {
         val yandex = cloud.loadProviderConfig(CloudProvider.YANDEX_DISK)
         val google = cloud.loadProviderConfig(CloudProvider.GOOGLE_DRIVE)
-        val active = listOf(yandex, google).filter { it.enabled && it.isConfigured }
+        val webdav = cloud.loadProviderConfig(CloudProvider.WEBDAV)
+        val all = listOf(yandex, google, webdav)
+        val active = all.filter { it.enabled && it.isConfigured }
         val items = mutableListOf<Pair<String, () -> Unit>>()
-        if (active.size == 2) {
-            items += I18n.tr("Синхронизировать оба (Яндекс + Google)", "Sync both (Yandex + Google)") to { runCloudSync() }
-            items += I18n.tr("Синхронизировать только Яндекс Диск", "Sync Yandex Disk only") to { runCloudSync(CloudProvider.YANDEX_DISK) }
-            items += I18n.tr("Синхронизировать только Google Диск", "Sync Google Drive only") to { runCloudSync(CloudProvider.GOOGLE_DRIVE) }
+        if (active.size >= 2) {
+            val names = active.joinToString(" + ") { it.provider.displayName }
+            items += I18n.tr("Синхронизировать все ($names)", "Sync all ($names)") to { runCloudSync() }
+            for (cfg in active) {
+                items += I18n.tr("Только ${cfg.provider.displayName}", "Sync ${cfg.provider.displayName} only") to {
+                    runCloudSync(cfg.provider)
+                }
+            }
         } else if (active.size == 1) {
             items += I18n.tr("Синхронизировать сейчас (${active[0].provider.displayName})", "Sync now (${active[0].provider.displayName})") to { runCloudSync() }
         }
         items += I18n.tr("Настроить Яндекс Диск (${providerStatusBadge(yandex)})", "Configure Yandex Disk (${providerStatusBadge(yandex)})") to { editCloudSync(yandex) }
         items += I18n.tr("Настроить Google Диск (${providerStatusBadge(google)})", "Configure Google Drive (${providerStatusBadge(google)})") to { editCloudSync(google) }
+        items += I18n.tr("Настроить WebDAV (${providerStatusBadge(webdav)})", "Configure WebDAV (${providerStatusBadge(webdav)})") to { editCloudSync(webdav) }
         items += I18n.tr("Проверить книги на устройстве", "Rescan local books") to {
             cloud.rescanLocalBooks { message ->
                 if (!host.isFinishing && !host.isDestroyed) {
@@ -172,14 +178,14 @@ internal class CloudSyncWindow(
                 }
             }
         }
-        if (yandex.isConfigured || yandex.hasCredential || google.isConfigured || google.hasCredential) {
+        if (all.any { it.isConfigured || it.hasCredential }) {
             items += I18n.tr("Сбросить настройки всех облаков", "Reset all cloud accounts") to {
                 show(
                     AlertDialog.Builder(host)
                         .setTitle(I18n.tr("Сбросить синхронизацию?", "Reset cloud sync?"))
                         .setMessage(I18n.tr(
-                            "Настройки Яндекса и Google будут очищены. Локальные книги и файлы в облаке не будут удалены.",
-                            "Yandex and Google settings will be cleared. Local books and cloud files will not be deleted."
+                            "Настройки Яндекса, Google и WebDAV будут очищены. Локальные книги и файлы в облаке не будут удалены.",
+                            "Yandex, Google, and WebDAV settings will be cleared. Local books and cloud files will not be deleted."
                         ))
                         .setNegativeButton(I18n.tr("Отмена", "Cancel"), null)
                         .setPositiveButton(I18n.tr("Сбросить", "Reset")) { _, _ ->
@@ -191,9 +197,9 @@ internal class CloudSyncWindow(
             }
         }
 
-        val title = when (active.size) {
-            2 -> I18n.tr("Яндекс + Google", "Yandex + Google")
-            1 -> "${active[0].provider.displayName}: ${active[0].displayRemoteLabel()} → ${active[0].localFolderLabel.ifBlank { I18n.tr("папка", "folder") }}"
+        val title = when {
+            active.size >= 2 -> active.joinToString(" + ") { it.provider.displayName }
+            active.size == 1 -> "${active[0].provider.displayName}: ${active[0].displayRemoteLabel()} → ${active[0].localFolderLabel.ifBlank { I18n.tr("папка", "folder") }}"
             else -> I18n.tr("Синхронизация книг", "Book sync")
         }
         show(
@@ -342,18 +348,20 @@ internal class CloudSyncWindow(
 
     private fun startQuickReauth(provider: CloudProvider) {
         val current = cloud.loadProviderConfig(provider)
-        if (provider == CloudProvider.YANDEX_DISK) {
-            val cid = cloud.builtInClientId(CloudProvider.YANDEX_DISK)
-                .ifBlank { current.yandexClientId.trim() }
-            openYandexCodeSignIn(current, cid)
-        } else {
-            val cid = cloud.builtInClientId(CloudProvider.GOOGLE_DRIVE)
-                .ifBlank { current.googleClientId.trim() }
-            if (cid.isNotEmpty()) {
-                launchBrowserOAuth(provider, cid, current)
-            } else {
-                promptClientIdAndLaunchBrowser(current)
+        when (provider) {
+            CloudProvider.YANDEX_DISK -> {
+                val cid = cloud.effectiveClientId(CloudProvider.YANDEX_DISK, current)
+                openYandexCodeSignIn(current, cid)
             }
+            CloudProvider.GOOGLE_DRIVE -> {
+                val cid = cloud.effectiveClientId(CloudProvider.GOOGLE_DRIVE, current)
+                if (cid.isNotEmpty()) {
+                    launchBrowserOAuth(provider, cid, current)
+                } else {
+                    promptClientIdAndLaunchBrowser(current, forcePrompt = true)
+                }
+            }
+            CloudProvider.WEBDAV -> editCloudSync(current)
         }
     }
 
@@ -373,11 +381,24 @@ internal class CloudSyncWindow(
             setTextColor(Color.BLACK)
             minHeight = host.dp(44)
         }
+        val webdavRadio = RadioButton(host).apply {
+            id = View.generateViewId()
+            text = CloudProvider.WEBDAV.displayName
+            setTextColor(Color.BLACK)
+            minHeight = host.dp(44)
+        }
         val group = RadioGroup(host).apply {
             orientation = RadioGroup.HORIZONTAL
             addView(yandexRadio)
             addView(googleRadio)
-            check(if (draft.provider == CloudProvider.GOOGLE_DRIVE) googleRadio.id else yandexRadio.id)
+            addView(webdavRadio)
+            check(
+                when (draft.provider) {
+                    CloudProvider.YANDEX_DISK -> yandexRadio.id
+                    CloudProvider.GOOGLE_DRIVE -> googleRadio.id
+                    CloudProvider.WEBDAV -> webdavRadio.id
+                }
+            )
         }
 
         val enabledCheck = CheckBox(host).apply {
@@ -398,10 +419,90 @@ internal class CloudSyncWindow(
             isAllCaps = false
             minHeight = host.dp(48)
         }
+        val googleNoteView = TextView(host).apply {
+            setTextColor(0xFF444444.toInt())
+            textSize = 13f
+            setPadding(0, host.dp(4), 0, host.dp(4))
+        }
+        val customClientBtn = Button(host).apply {
+            text = I18n.tr("Свой Client ID (если исчерпан лимит Google)", "Custom Client ID (if Google limit reached)")
+            isAllCaps = false
+            minHeight = host.dp(44)
+        }
         val manualCredBtn = Button(host).apply {
             text = I18n.tr("Ввести токен / API-ключ вручную", "Enter token / API key manually")
             isAllCaps = false
             minHeight = host.dp(44)
+        }
+
+        // Dedicated WebDAV fields
+        val webDavUrlInput = EditText(host).apply {
+            setSingleLine()
+            hint = I18n.tr("HTTPS-адрес (напр. https://webdav.yandex.ru)", "HTTPS URL (e.g. https://webdav.yandex.ru)")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setText(draft.webDavUrl)
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setTextColor(Color.BLACK)
+        }
+        val webDavUserInput = EditText(host).apply {
+            setSingleLine()
+            hint = I18n.tr("Логин / email", "Username / email")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setText(draft.webDavUsername)
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setTextColor(Color.BLACK)
+        }
+        val webDavPassInput = EditText(host).apply {
+            setSingleLine()
+            hint = I18n.tr("Пароль приложения", "App password")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setText(if (draft.provider == CloudProvider.WEBDAV) draft.credential else "")
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setTextColor(Color.BLACK)
+        }
+        val webDavPresetsRow = LinearLayout(host).apply {
+            orientation = LinearLayout.HORIZONTAL
+            for (preset in WebDavPreset.values()) {
+                val btn = Button(host).apply {
+                    text = when (preset) {
+                        WebDavPreset.YANDEX -> I18n.tr("Яндекс", "Yandex")
+                        WebDavPreset.MAIL_RU -> "Mail.ru"
+                        WebDavPreset.CUSTOM -> I18n.tr("Свой", "Custom")
+                    }
+                    isAllCaps = false
+                    textSize = 13f
+                    minHeight = host.dp(40)
+                    setOnClickListener {
+                        if (preset.baseUrl.isNotEmpty()) {
+                            webDavUrlInput.setText(preset.baseUrl)
+                        } else {
+                            webDavUrlInput.setText("https://")
+                            webDavUrlInput.setSelection(webDavUrlInput.text.length)
+                        }
+                    }
+                }
+                addView(btn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            }
+        }
+        val webDavNoteView = TextView(host).apply {
+            text = I18n.tr(
+                "Без консолей разработчика и лимитов: создайте «пароль приложения» в настройках Яндекс ID, Mail.ru или Nextcloud.",
+                "No developer console or user limits: create an App Password in Yandex ID, Mail.ru, or Nextcloud settings."
+            )
+            setTextColor(0xFF444444.toInt())
+            textSize = 13f
+            setPadding(0, host.dp(4), 0, host.dp(4))
+        }
+        val webDavBox = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(webDavPresetsRow)
+            addView(webDavUrlInput)
+            addView(webDavUserInput)
+            addView(webDavPassInput)
+            addView(webDavNoteView)
         }
 
         val step2Label = TextView(host).apply {
@@ -437,34 +538,60 @@ internal class CloudSyncWindow(
             minHeight = host.dp(44)
         }
 
-        fun otherProviderConfig(): CloudSyncConfig {
-            val other = if (draft.provider == CloudProvider.YANDEX_DISK) {
-                CloudProvider.GOOGLE_DRIVE
-            } else {
-                CloudProvider.YANDEX_DISK
-            }
-            return cloud.loadProviderConfig(other)
-        }
+        fun otherProviderWithLocal(): CloudSyncConfig? =
+            CloudProvider.values()
+                .filter { it != draft.provider }
+                .map { cloud.loadProviderConfig(it) }
+                .firstOrNull { it.localTreeUri.isNotBlank() && it.localTreeUri != draft.localTreeUri }
 
         fun syncUi() {
             val isYandex = draft.provider == CloudProvider.YANDEX_DISK
+            val isGoogle = draft.provider == CloudProvider.GOOGLE_DRIVE
+            val isWebDav = draft.provider == CloudProvider.WEBDAV
             val publicLink = isYandex && CloudInputParser.isYandexPublicLink(remoteInput.text.toString())
             enabledCheck.isChecked = draft.enabled
+
+            browserLoginBtn.visibility = if (isWebDav) View.GONE else View.VISIBLE
+            manualCredBtn.visibility = if (isWebDav) View.GONE else View.VISIBLE
+            webDavBox.visibility = if (isWebDav) View.VISIBLE else View.GONE
+            googleNoteView.visibility = if (isGoogle) View.VISIBLE else View.GONE
+            customClientBtn.visibility = if (isGoogle) View.VISIBLE else View.GONE
+
+            if (isGoogle) {
+                val hasCustomGoogleId = draft.googleClientId.trim().isNotEmpty()
+                val hasBuiltInAndroid = cloud.builtInGoogleAndroidClientId().isNotEmpty()
+                googleNoteView.text = when {
+                    hasCustomGoogleId -> I18n.tr(
+                        "Используется ваш собственный OAuth Client ID (без лимита 100 пользователей).",
+                        "Using your custom OAuth Client ID (no 100-user limit)."
+                    )
+                    hasBuiltInAndroid -> I18n.tr(
+                        "Вход в 1 нажатие через встроенный ключ InkHome (при первом входе нажмите «Дополнительно → Перейти в InkHome»). Лимит Google для неверифицированных приложений — до ~100 пользователей; если лимит исчерпан, укажите свой Client ID.",
+                        "One-tap sign-in uses InkHome's built-in Android Client ID (on first sign-in tap Advanced → Go to InkHome). Google limits unverified apps to ~100 users; if full, enter your own Client ID."
+                    )
+                    else -> I18n.tr(
+                        "Для Google Диска укажите свой OAuth Client ID (инструкция: docs/CLOUD-SYNC.md).",
+                        "For Google Drive, enter your OAuth Client ID (guide: docs/CLOUD-SYNC.en.md)."
+                    )
+                }
+            }
+
             step1Status.text = when {
+                isWebDav -> I18n.tr("1. Сервер и пароль приложения WebDAV:", "1. WebDAV server & app password:")
                 draft.hasCredential -> I18n.tr("1. Аккаунт: вход выполнен (${draft.provider.displayName})", "1. Account: signed in (${draft.provider.displayName})")
                 publicLink -> I18n.tr("1. Аккаунт: не требуется (публичная ссылка)", "1. Account: not required (public link)")
                 isYandex -> I18n.tr("1. Аккаунт: войдите через браузер или вставьте публичную ссылку ниже", "1. Account: sign in via browser or paste a public link below")
-                else -> I18n.tr("1. Аккаунт: войдите через браузер или введите API-ключ Google", "1. Account: sign in via browser or enter a Google API key")
+                else -> I18n.tr("1. Аккаунт: войдите через браузер (Google Диск)", "1. Account: sign in via browser (Google Drive)")
             }
             browserLoginBtn.text = if (draft.hasCredential) {
                 I18n.tr("Сменить аккаунт через браузер", "Switch account via browser")
             } else {
                 I18n.tr("Войти через браузер (${draft.provider.displayName})", "Sign in via browser (${draft.provider.displayName})")
             }
-            remoteInput.hint = if (isYandex) {
-                I18n.tr("Публичная ссылка https://disk.yandex.ru/d/... или /Книги", "Public link https://disk.yandex.ru/d/... or /Books")
-            } else {
-                I18n.tr("Ссылка/ID папки Google Диска или нажмите «Выбрать папку»", "Google Drive folder link/ID or tap Browse cloud folder")
+            remoteInput.hint = when {
+                isYandex -> I18n.tr("Публичная ссылка https://disk.yandex.ru/d/... или /Книги", "Public link https://disk.yandex.ru/d/... or /Books")
+                isWebDav -> I18n.tr("Путь на сервере (например, / или /Книги)", "Server folder path (e.g. / or /Books)")
+                else -> I18n.tr("Ссылка/ID папки Google Диска или нажмите «Выбрать папку»", "Google Drive folder link/ID or tap Browse cloud folder")
             }
             step2Label.text = I18n.tr("2. Папка в облаке: ${draft.displayRemoteLabel()}", "2. Cloud folder: ${draft.displayRemoteLabel()}")
             step3Label.text = if (draft.localTreeUri.isNotBlank()) {
@@ -477,10 +604,9 @@ internal class CloudSyncWindow(
             } else {
                 I18n.tr("Выбрать папку на устройстве", "Choose local folder")
             }
-            val other = otherProviderConfig()
-            val canReuseOther = other.localTreeUri.isNotBlank() && other.localTreeUri != draft.localTreeUri
-            reuseOtherLocalBtn.visibility = if (canReuseOther) View.VISIBLE else View.GONE
-            if (canReuseOther) {
+            val other = otherProviderWithLocal()
+            reuseOtherLocalBtn.visibility = if (other != null) View.VISIBLE else View.GONE
+            if (other != null) {
                 val lbl = other.localFolderLabel.ifBlank { I18n.tr("папка", "folder") }
                 reuseOtherLocalBtn.text = I18n.tr("Использовать общую папку ($lbl)", "Use shared folder ($lbl)")
             }
@@ -492,8 +618,8 @@ internal class CloudSyncWindow(
         }
 
         reuseOtherLocalBtn.setOnClickListener {
-            val other = otherProviderConfig()
-            if (other.localTreeUri.isNotBlank()) {
+            val other = otherProviderWithLocal()
+            if (other != null) {
                 draft = draft.copy(
                     localTreeUri = other.localTreeUri,
                     localFolderLabel = other.localFolderLabel
@@ -503,14 +629,20 @@ internal class CloudSyncWindow(
         }
 
         group.setOnCheckedChangeListener { _, checkedId ->
-            val nextProvider = if (checkedId == googleRadio.id) {
-                CloudProvider.GOOGLE_DRIVE
-            } else {
-                CloudProvider.YANDEX_DISK
+            val nextProvider = when (checkedId) {
+                googleRadio.id -> CloudProvider.GOOGLE_DRIVE
+                webdavRadio.id -> CloudProvider.WEBDAV
+                else -> CloudProvider.YANDEX_DISK
             }
             if (nextProvider != draft.provider) {
                 draft = cloud.loadProviderDraft(nextProvider, draft)
                 remoteInput.setText(draft.remoteFolder)
+                if (nextProvider == CloudProvider.WEBDAV) {
+                    webDavUrlInput.setText(draft.webDavUrl)
+                    webDavUserInput.setText(draft.webDavUsername)
+                    webDavPassInput.setText(draft.credential)
+                    if (draft.remoteFolder.isBlank()) remoteInput.setText("/")
+                }
                 syncUi()
             }
         }
@@ -522,7 +654,10 @@ internal class CloudSyncWindow(
             addView(enabledCheck)
             addView(step1Status)
             addView(browserLoginBtn)
+            addView(googleNoteView)
+            addView(customClientBtn)
             addView(manualCredBtn)
+            addView(webDavBox)
             addView(step2Label)
             addView(browseCloudBtn)
             addView(remoteInput)
@@ -549,11 +684,22 @@ internal class CloudSyncWindow(
         fun snapshotDraft(): CloudSyncConfig {
             val typedRemote = remoteInput.text.toString().trim()
             val label = if (typedRemote == draft.remoteFolder) draft.remoteFolderLabel else ""
-            return draft.copy(
-                enabled = enabledCheck.isChecked,
-                remoteFolder = typedRemote,
-                remoteFolderLabel = label
-            )
+            return if (draft.provider == CloudProvider.WEBDAV) {
+                draft.copy(
+                    enabled = enabledCheck.isChecked,
+                    webDavUrl = webDavUrlInput.text.toString().trim(),
+                    webDavUsername = webDavUserInput.text.toString().trim(),
+                    credential = webDavPassInput.text.toString(),
+                    remoteFolder = typedRemote.ifBlank { "/" },
+                    remoteFolderLabel = label
+                )
+            } else {
+                draft.copy(
+                    enabled = enabledCheck.isChecked,
+                    remoteFolder = typedRemote,
+                    remoteFolderLabel = label
+                )
+            }
         }
 
         editor.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
@@ -561,7 +707,7 @@ internal class CloudSyncWindow(
             show(
                 AlertDialog.Builder(host)
                     .setTitle(I18n.tr("Сбросить ${targetProvider.displayName}?", "Reset ${targetProvider.displayName}?"))
-                    .setMessage(I18n.tr("Настройки второго облака и локальные книги сохранятся.", "The other cloud account and local books will remain untouched."))
+                    .setMessage(I18n.tr("Настройки остальных облаков и локальные книги сохранятся.", "Other cloud accounts and local books will remain untouched."))
                     .setNegativeButton(I18n.tr("Отмена", "Cancel")) { _, _ -> editCloudSync(snapshotDraft()) }
                     .setPositiveButton(I18n.tr("Сбросить", "Reset")) { _, _ ->
                         cloud.clearProviderConfig(targetProvider)
@@ -575,18 +721,22 @@ internal class CloudSyncWindow(
             val current = snapshotDraft()
             editor.dismiss()
             if (current.provider == CloudProvider.YANDEX_DISK) {
-                val cid = cloud.builtInClientId(CloudProvider.YANDEX_DISK)
-                    .ifBlank { current.yandexClientId.trim() }
+                val cid = cloud.effectiveClientId(CloudProvider.YANDEX_DISK, current)
                 openYandexCodeSignIn(current, cid)
-            } else {
-                val cid = cloud.builtInClientId(CloudProvider.GOOGLE_DRIVE)
-                    .ifBlank { current.googleClientId.trim() }
+            } else if (current.provider == CloudProvider.GOOGLE_DRIVE) {
+                val cid = cloud.effectiveClientId(CloudProvider.GOOGLE_DRIVE, current)
                 if (cid.isNotEmpty()) {
                     launchBrowserOAuth(current.provider, cid, current)
                 } else {
-                    promptClientIdAndLaunchBrowser(current)
+                    promptClientIdAndLaunchBrowser(current, forcePrompt = true)
                 }
             }
+        }
+
+        customClientBtn.setOnClickListener {
+            val current = snapshotDraft()
+            editor.dismiss()
+            promptClientIdAndLaunchBrowser(current, forcePrompt = true)
         }
 
         manualCredBtn.setOnClickListener {
@@ -600,16 +750,21 @@ internal class CloudSyncWindow(
             val isYandexPublic = current.provider == CloudProvider.YANDEX_DISK &&
                 CloudInputParser.isYandexPublicLink(current.remoteFolder)
             if (!current.hasCredential && !isYandexPublic) {
-                notifyUser(I18n.tr("Сначала выполните вход через браузер (или введите публичную ссылку Яндекс Диска)", "Sign in via browser first (or enter a Yandex Disk public link)"))
+                val msg = if (current.provider == CloudProvider.WEBDAV) {
+                    I18n.tr("Сначала укажите HTTPS-адрес, логин и пароль приложения WebDAV", "Enter WebDAV HTTPS URL, username, and app password first")
+                } else {
+                    I18n.tr("Сначала выполните вход через браузер (или введите публичную ссылку Яндекс Диска)", "Sign in via browser first (or enter a Yandex Disk public link)")
+                }
+                notifyUser(msg)
                 return@setOnClickListener
             }
             editor.dismiss()
             val startId = when (current.provider) {
-                CloudProvider.YANDEX_DISK -> "/"
+                CloudProvider.YANDEX_DISK, CloudProvider.WEBDAV -> "/"
                 CloudProvider.GOOGLE_DRIVE -> "root"
             }
             val startLabel = when (current.provider) {
-                CloudProvider.YANDEX_DISK -> "/"
+                CloudProvider.YANDEX_DISK, CloudProvider.WEBDAV -> "/"
                 CloudProvider.GOOGLE_DRIVE -> I18n.tr("Мой диск", "My Drive")
             }
             openRemoteFolderBrowser(current, listOf(startId to startLabel))
@@ -646,7 +801,7 @@ internal class CloudSyncWindow(
         }
     }
 
-    private fun promptClientIdAndLaunchBrowser(draft: CloudSyncConfig) {
+    private fun promptClientIdAndLaunchBrowser(draft: CloudSyncConfig, forcePrompt: Boolean = false) {
         val provider = draft.provider
         val effectiveId = cloud.effectiveClientId(provider, draft)
         if (provider == CloudProvider.YANDEX_DISK) {
@@ -654,7 +809,7 @@ internal class CloudSyncWindow(
             return
         }
         val builtIn = cloud.builtInClientId(provider)
-        if (builtIn.isNotBlank()) {
+        if (!forcePrompt && builtIn.isNotBlank()) {
             launchBrowserOAuth(provider, builtIn, draft)
             return
         }
@@ -662,7 +817,7 @@ internal class CloudSyncWindow(
         val input = EditText(host).apply {
             setSingleLine()
             hint = "OAuth Client ID"
-            setText(effectiveId)
+            setText(draft.googleClientId.trim())
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             isSaveEnabled = false
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
@@ -671,7 +826,7 @@ internal class CloudSyncWindow(
         val secretInput = EditText(host).apply {
             setSingleLine()
             hint = I18n.tr("OAuth Client Secret (для Google Desktop app)", "OAuth Client Secret (for Google Desktop app)")
-            setText(cloud.effectiveClientSecret(provider, draft))
+            setText(draft.googleClientSecret.trim())
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             isSaveEnabled = false
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
@@ -973,6 +1128,7 @@ internal class CloudSyncWindow(
                             credential = CloudInputParser.cleanCredential(credInput.text.toString()),
                             googleClientId = cid
                         )
+                        CloudProvider.WEBDAV -> draft
                     }
                     editCloudSync(updated)
                 }

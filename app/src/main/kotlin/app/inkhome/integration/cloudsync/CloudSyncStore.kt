@@ -78,7 +78,9 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
             googleClientSecret = prefs.getString(KEY_GOOGLE_CLIENT_SECRET, "").orEmpty(),
             localTreeUri = localTreeUri,
             localFolderLabel = localFolderLabel,
-            tokenExpiresAtMillis = tokenExpiresAt
+            tokenExpiresAtMillis = tokenExpiresAt,
+            webDavUrl = prefs.getString(KEY_WEBDAV_URL, "").orEmpty(),
+            webDavUsername = prefs.getString(KEY_WEBDAV_USERNAME, "").orEmpty()
         )
     }
 
@@ -97,7 +99,11 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
         val existingCred = prefs.getString("${pfx}credential", "").orEmpty()
         val existingRefresh = prefs.getString("${pfx}refresh_token", "").orEmpty()
         val existingExpiresAt = prefs.getLong("${pfx}token_expires_at", 0L)
-        val cleanedCred = CloudInputParser.cleanCredential(config.credential)
+        val cleanedCred = if (config.provider == CloudProvider.WEBDAV) {
+            config.credential
+        } else {
+            CloudInputParser.cleanCredential(config.credential)
+        }
         val cleanedRefresh = config.refreshToken.trim().ifEmpty {
             if (cleanedCred.isNotEmpty() && cleanedCred == existingCred) existingRefresh else ""
         }
@@ -116,7 +122,7 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
         val existingGoogleId = prefs.getString(KEY_GOOGLE_CLIENT_ID, "").orEmpty()
         val existingYandexSecret = prefs.getString(KEY_YANDEX_CLIENT_SECRET, "").orEmpty()
         val existingGoogleSecret = prefs.getString(KEY_GOOGLE_CLIENT_SECRET, "").orEmpty()
-        prefs.edit()
+        val ed = prefs.edit()
             .putString(KEY_PROVIDER, config.provider.name)
             .putString(KEY_REMOTE_FOLDER, cleanedRemote)
             .putString(KEY_REMOTE_FOLDER_LABEL, cleanedRemoteLabel)
@@ -137,7 +143,11 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
             .putString(KEY_GOOGLE_CLIENT_ID, config.googleClientId.trim().ifEmpty { existingGoogleId })
             .putString(KEY_YANDEX_CLIENT_SECRET, config.yandexClientSecret.trim().ifEmpty { existingYandexSecret })
             .putString(KEY_GOOGLE_CLIENT_SECRET, config.googleClientSecret.trim().ifEmpty { existingGoogleSecret })
-            .apply()
+        if (config.provider == CloudProvider.WEBDAV) {
+            ed.putString(KEY_WEBDAV_URL, config.webDavUrl.trim())
+                .putString(KEY_WEBDAV_USERNAME, config.webDavUsername.trim())
+        }
+        ed.apply()
     }
 
     override fun saveProviderAuth(
@@ -168,6 +178,7 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
             when (provider) {
                 CloudProvider.YANDEX_DISK -> editor.putString(KEY_YANDEX_CLIENT_ID, cid)
                 CloudProvider.GOOGLE_DRIVE -> editor.putString(KEY_GOOGLE_CLIENT_ID, cid)
+                CloudProvider.WEBDAV -> Unit
             }
         }
         editor.apply()
@@ -186,6 +197,7 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
                 if (cid.isNotEmpty()) editor.putString(KEY_GOOGLE_CLIENT_ID, cid)
                 if (secret.isNotEmpty()) editor.putString(KEY_GOOGLE_CLIENT_SECRET, secret)
             }
+            CloudProvider.WEBDAV -> Unit
         }
         editor.apply()
     }
@@ -224,11 +236,14 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
             .remove("${pfx}token_expires_at")
             .remove("${pfx}local_tree_uri")
             .remove("${pfx}local_folder_label")
+        if (provider == CloudProvider.WEBDAV) {
+            editor.remove(KEY_WEBDAV_URL).remove(KEY_WEBDAV_USERNAME)
+        }
         if (prefs.getString(KEY_PROVIDER, null) == provider.name) {
-            val other = if (provider == CloudProvider.YANDEX_DISK) {
-                CloudProvider.GOOGLE_DRIVE
-            } else {
-                CloudProvider.YANDEX_DISK
+            val other = when (provider) {
+                CloudProvider.YANDEX_DISK -> CloudProvider.GOOGLE_DRIVE
+                CloudProvider.GOOGLE_DRIVE -> CloudProvider.YANDEX_DISK
+                CloudProvider.WEBDAV -> CloudProvider.YANDEX_DISK
             }
             editor
                 .putString(KEY_PROVIDER, other.name)
@@ -250,6 +265,7 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
     private fun prefix(provider: CloudProvider): String = when (provider) {
         CloudProvider.YANDEX_DISK -> "yandex_"
         CloudProvider.GOOGLE_DRIVE -> "google_"
+        CloudProvider.WEBDAV -> "webdav_"
     }
 
     companion object {
@@ -266,5 +282,7 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
         private const val KEY_GOOGLE_CLIENT_SECRET = "google_client_secret"
         private const val KEY_LOCAL_TREE_URI = "local_tree_uri"
         private const val KEY_LOCAL_FOLDER_LABEL = "local_folder_label"
+        private const val KEY_WEBDAV_URL = "webdav_url"
+        private const val KEY_WEBDAV_USERNAME = "webdav_username"
     }
 }

@@ -56,6 +56,49 @@ object CloudOAuthFlow {
     fun redirectUriFor(provider: CloudProvider): String = when (provider) {
         CloudProvider.YANDEX_DISK -> REDIRECT_YANDEX
         CloudProvider.GOOGLE_DRIVE -> REDIRECT_GOOGLE
+        CloudProvider.WEBDAV -> ""
+    }
+
+    fun googleAndroidRedirectUri(rawClientId: String): String? {
+        val cid = rawClientId.trim()
+        val suffix = ".apps.googleusercontent.com"
+        if (!cid.endsWith(suffix) || cid.length <= suffix.length) return null
+        val prefix = cid.substring(0, cid.length - suffix.length)
+        if (prefix.any { it <= ' ' || it == '/' || it == ':' }) return null
+        return "com.googleusercontent.apps.$prefix:/oauth2redirect"
+    }
+
+    fun startGoogleAndroidAuth(
+        rawClientId: String,
+        stateOverride: String? = null,
+        verifierOverride: String? = null
+    ): Pair<OAuthPendingRequest, String> {
+        val clientId = rawClientId.trim()
+        val redirectUri = googleAndroidRedirectUri(clientId)
+            ?: throw IllegalArgumentException("Некорректный Android Client ID Google")
+        val state = stateOverride ?: randomBase64Url(24)
+        val verifier = verifierOverride ?: randomBase64Url(32)
+        val challenge = pkceS256(verifier)
+        val pending = OAuthPendingRequest(
+            provider = CloudProvider.GOOGLE_DRIVE,
+            clientId = clientId,
+            state = state,
+            codeVerifier = verifier,
+            redirectUri = redirectUri
+        )
+        val url = buildString {
+            append(GOOGLE_AUTH_ENDPOINT)
+            append("?response_type=code")
+            append("&client_id=").append(urlEncodeUtf8(clientId))
+            append("&redirect_uri=").append(urlEncodeUtf8(redirectUri))
+            append("&scope=").append(urlEncodeUtf8(GOOGLE_DRIVE_SCOPE))
+            append("&code_challenge=").append(urlEncodeUtf8(challenge))
+            append("&code_challenge_method=S256")
+            append("&access_type=offline")
+            append("&prompt=consent")
+            append("&state=").append(urlEncodeUtf8(state))
+        }
+        return pending to url
     }
 
     fun startAuth(
@@ -101,6 +144,7 @@ object CloudOAuthFlow {
                     append("&state=").append(urlEncodeUtf8(state))
                 }
             }
+            CloudProvider.WEBDAV -> throw IllegalArgumentException("WebDAV не использует OAuth")
         }
         return pending to url
     }
@@ -162,6 +206,14 @@ object CloudOAuthFlow {
             ) {
                 return OAuthCallbackResult.Error("Неизвестный адрес возврата авторизации")
             }
+        } else if (expectedRedirect.startsWith("com.googleusercontent.apps.")) {
+            val expected = runCatching { URI(expectedRedirect) }.getOrNull()
+            if (expected == null ||
+                !uri.scheme.equals(expected.scheme, ignoreCase = true) ||
+                uri.path != expected.path
+            ) {
+                return OAuthCallbackResult.Error("Неизвестный адрес возврата авторизации")
+            }
         } else {
             if (!uri.scheme.equals("inkhome", ignoreCase = true) ||
                 !uri.host.equals("oauth", ignoreCase = true)
@@ -171,6 +223,7 @@ object CloudOAuthFlow {
             val expectedPath = when (pending.provider) {
                 CloudProvider.YANDEX_DISK -> "/yandex"
                 CloudProvider.GOOGLE_DRIVE -> "/google"
+                CloudProvider.WEBDAV -> ""
             }
             if (uri.path != expectedPath) {
                 return OAuthCallbackResult.Error("Ответ авторизации относится к другому облаку")
@@ -214,6 +267,7 @@ object CloudOAuthFlow {
                     OAuthCallbackResult.AuthorizationCode(CloudProvider.GOOGLE_DRIVE, code)
                 }
             }
+            CloudProvider.WEBDAV -> OAuthCallbackResult.Error("WebDAV не использует OAuth")
         }
     }
 

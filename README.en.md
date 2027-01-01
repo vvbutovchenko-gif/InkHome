@@ -30,11 +30,11 @@ Zero animations, zero background services, zero telemetry, and no bloated stock 
 
 - **Recent Books Shelf:** Three clean E-Ink layouts (*1 Large + 2*, *Single Book*, *3 in a Row*), sharp covers, and direct opening in your preferred reader app (`Moon+ Reader`, `AlReaderX`, `KOReader`, stock `MEE OS` reader, etc.) supporting `.epub`, `.fb2`, `.fb2.zip`, `.pdf`, `.djvu`, `.mobi`, and `.txt`.
 - **Local Library (SAF):** Attach one or more book folders with zero broad storage permissions; search, sort, and use the per-book **`⋮`** menu (*Open*, *Book info*, safe SAF *Delete file* with confirmation).
-- **Built-in Cloud Sync (Yandex Disk + Google Drive):**
-  - Browser-based OAuth 2.0 + PKCE (`S256`) sign-in, plus public Yandex Disk link sync without login.
-  - **One-tap dual-cloud sync** supporting either a shared or separate local folders on your reader.
-  - Automatic OAuth token refresh (proactive expiry check + `HTTP 401` retry on both listing and file download) with 1-tap re-authentication when a session is revoked.
-  - No third-party sync apps required and `0` background services.
+- **Built-in Cloud Sync (Yandex Disk + Google Drive + WebDAV):**
+  - **Yandex Disk:** 1-tap browser sign-in (OAuth 2.0 + PKCE, zero client secret) or public folder link sync with no login at all.
+  - **Google Drive:** 1-tap sign-in via built-in public Android OAuth Client ID (with an optional custom Client ID fallback if Google's ~100-user unverified app limit is reached).
+  - **WebDAV:** 1-tap presets for **Yandex Disk**, **Mail.ru Cloud**, and **Nextcloud / NAS** — zero developer consoles, zero user limits, just username + app password.
+  - **One-tap multi-cloud sync** supporting shared or separate local folders, automatic token refresh, and `0` background services. See [docs/CLOUD-SYNC.en.md](docs/CLOUD-SYNC.en.md).
 - **E-Ink Display & Wi-Fi Controls:**
   - Direct **1-tap Wi-Fi toggle** right on the Home screen (long-press opens Wi-Fi networks).
   - Frontlight slider synchronized live with the system shade.
@@ -66,7 +66,7 @@ Requirements: **JDK 17**, **Android SDK** (`compileSdk 37`, `minSdk 28`).
    ```
    Output APK: `app/build/outputs/apk/release/app-release.apk`.
 
-> **Note about GitHub Releases APKs:** Public release APKs are built with `-Pinkhome.publicRelease=true` (no personal OAuth credentials embedded). **Yandex Disk public link sync** works out of the box without login; for private Yandex Disk / Google Drive accounts, enter your own OAuth Client ID in Sync settings or build from source with `local.properties`.
+> **Note about GitHub Releases APKs:** Official release APKs are built with `-Pinkhome.publicRelease=true` — zero `Client Secret`s embedded, only public RFC 8252 PKCE / Android native `Client ID`s. **Yandex Disk**, **WebDAV**, and **Google Drive** (within Google's ~100-user unverified limit) work out of the box; custom Client IDs can also be entered directly in InkHome settings (see [docs/CLOUD-SYNC.en.md](docs/CLOUD-SYNC.en.md)).
 
 ---
 

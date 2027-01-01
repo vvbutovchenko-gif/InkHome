@@ -46,6 +46,7 @@ internal class CloudSyncSession private constructor(context: Context) {
     private val httpClient = HttpsUrlCloudHttpClient()
     private val yandexClient = YandexDiskClient(httpClient)
     private val googleClient = GoogleDriveClient(httpClient)
+    private val webDavClient = WebDavClient(httpClient)
     private val engine = CloudSyncEngine(
         yandexClient = yandexClient,
         googleClient = googleClient,
@@ -56,7 +57,8 @@ internal class CloudSyncSession private constructor(context: Context) {
             (refreshCloudAccessTokenDetailed(cfg, cancel) as? CloudTokenRefreshResult.Refreshed)?.config
         },
         refreshCatalogs = ::attachAndRefreshCatalogs,
-        refreshTokenDetailed = ::refreshCloudAccessTokenDetailed
+        refreshTokenDetailed = ::refreshCloudAccessTokenDetailed,
+        webDavClient = webDavClient
     )
 
     private val authLock = Any()
@@ -140,24 +142,38 @@ internal class CloudSyncSession private constructor(context: Context) {
         }
     }
 
+    fun builtInGoogleAndroidClientId(): String = app.inkhome.BuildConfig.GOOGLE_ANDROID_CLIENT_ID.trim()
+
     fun builtInClientId(provider: CloudProvider): String = when (provider) {
         CloudProvider.YANDEX_DISK -> app.inkhome.BuildConfig.YANDEX_CLIENT_ID.trim()
-        CloudProvider.GOOGLE_DRIVE -> app.inkhome.BuildConfig.GOOGLE_CLIENT_ID.trim()
+        CloudProvider.GOOGLE_DRIVE -> builtInGoogleAndroidClientId()
+            .ifBlank { app.inkhome.BuildConfig.GOOGLE_CLIENT_ID.trim() }
+        CloudProvider.WEBDAV -> ""
     }
 
     fun effectiveClientId(provider: CloudProvider, config: CloudSyncConfig = store.load(provider)): String =
-        builtInClientId(provider)
-            .ifBlank { config.clientIdFor(provider).trim() }
+        config.clientIdFor(provider).trim()
             .ifBlank { store.load(provider).clientIdFor(provider).trim() }
+            .ifBlank { builtInClientId(provider) }
 
-    fun effectiveClientSecret(provider: CloudProvider, config: CloudSyncConfig = store.load(provider)): String {
+    fun effectiveClientSecret(
+        provider: CloudProvider,
+        config: CloudSyncConfig = store.load(provider),
+        activeClientId: String = effectiveClientId(provider, config)
+    ): String {
+        val cid = activeClientId.trim()
+        // Built-in Android Google client and public Yandex PKCE client intentionally use NO client_secret.
+        if (provider == CloudProvider.GOOGLE_DRIVE && cid.isNotEmpty() && cid == builtInGoogleAndroidClientId()) {
+            return ""
+        }
         val builtIn = when (provider) {
             CloudProvider.YANDEX_DISK -> app.inkhome.BuildConfig.YANDEX_CLIENT_SECRET.trim()
             CloudProvider.GOOGLE_DRIVE -> app.inkhome.BuildConfig.GOOGLE_CLIENT_SECRET.trim()
+            CloudProvider.WEBDAV -> ""
         }
-        return builtIn
-            .ifBlank { config.clientSecretFor(provider).trim() }
+        return config.clientSecretFor(provider).trim()
             .ifBlank { store.load(provider).clientSecretFor(provider).trim() }
+            .ifBlank { builtIn }
     }
 
     fun pendingYandexCodeDraft(): CloudSyncConfig? = synchronized(authLock) {
@@ -203,7 +219,7 @@ internal class CloudSyncSession private constructor(context: Context) {
                 http = httpClient,
                 pending = pending,
                 rawCode = code,
-                clientSecret = effectiveClientSecret(CloudProvider.YANDEX_DISK, draft)
+                clientSecret = effectiveClientSecret(CloudProvider.YANDEX_DISK, draft, pending.clientId)
             )
             val delivery = when (exchanged) {
                 is OAuthTokenResult.Success -> {
@@ -246,24 +262,36 @@ internal class CloudSyncSession private constructor(context: Context) {
         oldServer?.close()
 
         if (provider == CloudProvider.GOOGLE_DRIVE) {
+            val cid = clientId.trim()
+            val androidBuiltIn = builtInGoogleAndroidClientId()
+            if (androidBuiltIn.isNotEmpty() && cid == androidBuiltIn) {
+                val (pending, authUrl) = CloudOAuthFlow.startGoogleAndroidAuth(cid)
+                val updatedDraft = draft.copy(provider = CloudProvider.GOOGLE_DRIVE)
+                synchronized(authLock) {
+                    pendingOAuth = pending
+                    pendingAuthDraft = updatedDraft
+                    pendingDelivery = null
+                }
+                trace("oauth_android_start provider=GOOGLE_DRIVE")
+                return authUrl
+            }
+
             val server = try {
                 LoopbackOAuthServer()
             } catch (_: Exception) {
                 throw IllegalStateException("Не удалось открыть локальный порт для входа в Google")
             }
             val (pending, authUrl) = try {
-                CloudOAuthFlow.startGoogleLoopbackAuth(clientId, server.port)
+                CloudOAuthFlow.startGoogleLoopbackAuth(cid, server.port)
             } catch (e: Exception) {
                 server.close()
                 throw e
             }
             val updatedDraft = draft.copy(
                 provider = CloudProvider.GOOGLE_DRIVE,
-                googleClientId = if (builtInClientId(CloudProvider.GOOGLE_DRIVE).isEmpty()) clientId.trim() else draft.googleClientId
+                googleClientId = cid
             )
-            if (builtInClientId(CloudProvider.GOOGLE_DRIVE).isEmpty()) {
-                saveClientIdOnly(CloudProvider.GOOGLE_DRIVE, clientId)
-            }
+            saveClientIdOnly(CloudProvider.GOOGLE_DRIVE, cid)
             synchronized(authLock) {
                 pendingOAuth = pending
                 pendingAuthDraft = updatedDraft
@@ -328,17 +356,18 @@ internal class CloudSyncSession private constructor(context: Context) {
                         http = httpClient,
                         pending = p,
                         code = parsed.code,
-                        clientSecret = effectiveClientSecret(CloudProvider.GOOGLE_DRIVE, draft)
+                        clientSecret = effectiveClientSecret(CloudProvider.GOOGLE_DRIVE, draft, p.clientId)
                     )
                     val delivery = when (exchanged) {
                         is OAuthTokenResult.Success -> {
                             val nextRefresh = exchanged.refreshToken ?: draft.refreshToken
                             val expiresAt = computeExpiresAtMillis(exchanged.expiresInSeconds)
+                            val customIdToSave = if (p.clientId == builtInGoogleAndroidClientId()) "" else p.clientId
                             store.saveProviderAuth(
                                 provider = CloudProvider.GOOGLE_DRIVE,
                                 credential = exchanged.accessToken,
                                 refreshToken = nextRefresh,
-                                clientId = if (builtInClientId(CloudProvider.GOOGLE_DRIVE).isEmpty()) p.clientId else "",
+                                clientId = customIdToSave,
                                 tokenExpiresAtMillis = expiresAt
                             )
                             trace("oauth_code_exchanged provider=GOOGLE_DRIVE hasRefresh=${exchanged.refreshToken != null}")
@@ -393,6 +422,7 @@ internal class CloudSyncSession private constructor(context: Context) {
             val client: CloudProviderClient = when (config.provider) {
                 CloudProvider.YANDEX_DISK -> yandexClient
                 CloudProvider.GOOGLE_DRIVE -> googleClient
+                CloudProvider.WEBDAV -> webDavClient
             }
             var active = config
             val result = try {
@@ -508,6 +538,9 @@ internal class CloudSyncSession private constructor(context: Context) {
         config: CloudSyncConfig,
         isCancelled: () -> Boolean
     ): CloudTokenRefreshResult {
+        if (config.provider == CloudProvider.WEBDAV) {
+            return CloudTokenRefreshResult.Unavailable
+        }
         val stored = store.load(config.provider)
         val refresh = config.refreshToken.trim().ifEmpty { stored.refreshToken.trim() }
         if (refresh.isEmpty()) {
@@ -532,7 +565,7 @@ internal class CloudSyncSession private constructor(context: Context) {
                 )
             )
         }
-        val clientSecret = effectiveClientSecret(config.provider, config)
+        val clientSecret = effectiveClientSecret(config.provider, config, clientId)
         val res = when (config.provider) {
             CloudProvider.YANDEX_DISK -> CloudOAuthFlow.refreshYandexToken(
                 http = httpClient,
@@ -548,6 +581,7 @@ internal class CloudSyncSession private constructor(context: Context) {
                 clientSecret = clientSecret,
                 isCancelled = isCancelled
             )
+            CloudProvider.WEBDAV -> return CloudTokenRefreshResult.Unavailable
         }
         return when (res) {
             is OAuthTokenResult.Success -> {

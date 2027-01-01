@@ -915,4 +915,167 @@ class CloudSyncTest {
         assertEquals(CloudProvider.GOOGLE_DRIVE, authRes.provider)
         assertTrue(authRes.message.contains("invalid_grant"))
     }
+
+    @Test
+    fun t12_webDavClientListsFoldersBooksAndDownloadsWithBasicAuth() {
+        val rootXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <d:multistatus xmlns:d="DAV:">
+              <d:response>
+                <d:href>/Books/</d:href>
+                <d:propstat>
+                  <d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>
+                  <d:status>HTTP/1.1 200 OK</d:status>
+                </d:propstat>
+              </d:response>
+              <d:response>
+                <d:href>/Books/SciFi/</d:href>
+                <d:propstat>
+                  <d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>
+                  <d:status>HTTP/1.1 200 OK</d:status>
+                </d:propstat>
+              </d:response>
+              <d:response>
+                <d:href>/Books/Dune.epub</d:href>
+                <d:propstat>
+                  <d:prop>
+                    <d:resourcetype/>
+                    <d:getcontentlength>4096</d:getcontentlength>
+                    <d:getcontenttype>application/epub+zip</d:getcontenttype>
+                  </d:prop>
+                  <d:status>HTTP/1.1 200 OK</d:status>
+                </d:propstat>
+              </d:response>
+              <d:response>
+                <d:href>/Books/cover.jpg</d:href>
+                <d:propstat>
+                  <d:prop><d:resourcetype/><d:getcontentlength>1024</d:getcontentlength></d:prop>
+                  <d:status>HTTP/1.1 200 OK</d:status>
+                </d:propstat>
+              </d:response>
+            </d:multistatus>
+        """.trimIndent()
+        val subXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <d:multistatus xmlns:d="DAV:">
+              <d:response>
+                <d:href>/Books/SciFi/</d:href>
+                <d:propstat>
+                  <d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>
+                  <d:status>HTTP/1.1 200 OK</d:status>
+                </d:propstat>
+              </d:response>
+              <d:response>
+                <d:href>/Books/SciFi/%D0%A1%D0%BE%D0%BB%D1%8F%D1%80%D0%B8%D1%81.fb2</d:href>
+                <d:propstat>
+                  <d:prop><d:resourcetype/><d:getcontentlength>2048</d:getcontentlength></d:prop>
+                  <d:status>HTTP/1.1 200 OK</d:status>
+                </d:propstat>
+              </d:response>
+            </d:multistatus>
+        """.trimIndent()
+
+        var seenBasicHeader = ""
+        val fakeHttp = object : CloudHttpClient {
+            override fun getText(url: String, headers: Map<String, String>, isCancelled: () -> Boolean) =
+                CloudHttpResponse(404, "")
+
+            override fun propfind(
+                url: String,
+                headers: Map<String, String>,
+                body: String,
+                isCancelled: () -> Boolean
+            ): CloudHttpResponse {
+                seenBasicHeader = headers["Authorization"].orEmpty()
+                return when {
+                    url.endsWith("/Books/") -> CloudHttpResponse(207, rootXml)
+                    url.endsWith("/Books/SciFi/") -> CloudHttpResponse(207, subXml)
+                    else -> CloudHttpResponse(404, "")
+                }
+            }
+
+            override fun downloadTo(
+                url: String,
+                headers: Map<String, String>,
+                output: OutputStream,
+                isCancelled: () -> Boolean
+            ): Long {
+                assertTrue(headers["Authorization"].orEmpty().startsWith("Basic "))
+                val data = "EPUB-DATA".toByteArray()
+                output.write(data)
+                return data.size.toLong()
+            }
+        }
+
+        val cfg = CloudSyncConfig(
+            provider = CloudProvider.WEBDAV,
+            webDavUrl = "https://webdav.yandex.ru",
+            webDavUsername = "reader@yandex.ru",
+            credential = "app-pass-1234",
+            remoteFolder = "/Books",
+            localTreeUri = "content://tree/books"
+        )
+        assertNull(CloudInputParser.validateConfig(cfg))
+        assertNull(CloudInputParser.normalizeWebDavBaseUrl("http://insecure.example.com"))
+        assertEquals("https://webdav.yandex.ru", CloudInputParser.normalizeWebDavBaseUrl("webdav.yandex.ru/"))
+
+        val client = WebDavClient(fakeHttp)
+        val folders = client.listSubfolders(cfg, "/Books")
+        assertEquals(listOf("SciFi"), folders.map { it.name })
+        assertTrue(seenBasicHeader.startsWith("Basic "))
+
+        val books = client.listBooks(cfg)
+        assertEquals(listOf("Dune.epub", "Солярис.fb2"), books.map { it.name })
+        assertEquals(listOf("SciFi"), books[1].relativeDir)
+
+        val baos = ByteArrayOutputStream()
+        assertEquals(9L, client.downloadBook(cfg, books[0], baos))
+        assertEquals("EPUB-DATA", baos.toString("UTF-8"))
+    }
+
+    @Test
+    fun t13_googleAndroidOAuthAndYandexPkceWorkWithoutClientSecret() {
+        val androidId = "632913649887-sampleandroidclient.apps.googleusercontent.com"
+        assertEquals(
+            "com.googleusercontent.apps.632913649887-sampleandroidclient:/oauth2redirect",
+            CloudOAuthFlow.googleAndroidRedirectUri(androidId)
+        )
+        val (pending, authUrl) = CloudOAuthFlow.startGoogleAndroidAuth(
+            rawClientId = androidId,
+            stateOverride = "st123",
+            verifierOverride = "ver1234567890123456789012345678901234567890"
+        )
+        assertTrue(authUrl.contains("code_challenge_method=S256"))
+        assertTrue(authUrl.contains("redirect_uri=com.googleusercontent.apps.632913649887-sampleandroidclient%3A%2Foauth2redirect"))
+
+        val cb = CloudOAuthFlow.parseCallback(
+            "com.googleusercontent.apps.632913649887-sampleandroidclient:/oauth2redirect?code=authCode777&state=st123",
+            pending
+        )
+        assertTrue(cb is OAuthCallbackResult.AuthorizationCode)
+        assertEquals("authCode777", (cb as OAuthCallbackResult.AuthorizationCode).code)
+
+        // Exchange must succeed without client_secret parameter
+        var capturedForm = emptyMap<String, String>()
+        val fakeHttp = object : CloudHttpClient {
+            override fun getText(url: String, headers: Map<String, String>, isCancelled: () -> Boolean) =
+                CloudHttpResponse(200, "")
+            override fun postForm(url: String, formParams: Map<String, String>, isCancelled: () -> Boolean): CloudHttpResponse {
+                capturedForm = formParams
+                return CloudHttpResponse(200, """{"access_token":"ya29.pub","refresh_token":"1//pub","expires_in":3600}""")
+            }
+            override fun downloadTo(url: String, headers: Map<String, String>, output: OutputStream, isCancelled: () -> Boolean) = 0L
+        }
+        val exchanged = CloudOAuthFlow.exchangeGoogleCode(fakeHttp, pending, "authCode777", clientSecret = "")
+        assertTrue(exchanged is OAuthTokenResult.Success)
+        assertFalse("Android OAuth exchange must not send client_secret", capturedForm.containsKey("client_secret"))
+        assertEquals(pending.codeVerifier, capturedForm["code_verifier"])
+
+        // Yandex PKCE exchange must also omit client_secret when empty
+        val (yPending, _) = CloudOAuthFlow.startYandexVerificationCodeAuth("yandexPubId", "stY", "verY123456789012345678901234567890123456789")
+        val yExchanged = CloudOAuthFlow.exchangeYandexCode(fakeHttp, yPending, "abc1234", clientSecret = "")
+        assertTrue(yExchanged is OAuthTokenResult.Success)
+        assertFalse("Yandex PKCE exchange must not send client_secret", capturedForm.containsKey("client_secret"))
+        assertEquals(yPending.codeVerifier, capturedForm["code_verifier"])
+    }
 }

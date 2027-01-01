@@ -37,7 +37,8 @@ class CloudSyncEngine(
     private val refreshAccessToken: ((CloudSyncConfig, () -> Boolean) -> CloudSyncConfig?)? = null,
     private val refreshCatalogs: ((treeUris: List<String>) -> CatalogRefreshSummary)? = null,
     private val refreshTokenDetailed: ((CloudSyncConfig, () -> Boolean) -> CloudTokenRefreshResult)? = null,
-    private val clockMillis: () -> Long = { System.currentTimeMillis() }
+    private val clockMillis: () -> Long = { System.currentTimeMillis() },
+    private val webDavClient: CloudProviderClient? = null
 ) {
     fun syncAll(
         configs: List<CloudSyncConfig>,
@@ -185,6 +186,7 @@ class CloudSyncEngine(
         val client = when (activeConfig.provider) {
             CloudProvider.YANDEX_DISK -> yandexClient
             CloudProvider.GOOGLE_DRIVE -> googleClient
+            CloudProvider.WEBDAV -> webDavClient ?: return CloudSyncOutcome.ConfigurationError("WebDAV недоступен")
         }
 
         // Proactively refresh near-expiry or expired OAuth tokens before calling the cloud API.

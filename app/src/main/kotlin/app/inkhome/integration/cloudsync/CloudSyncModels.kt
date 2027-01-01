@@ -5,7 +5,8 @@ import java.net.URI
 
 enum class CloudProvider(private val ruName: String, private val enName: String) {
     YANDEX_DISK("Яндекс Диск", "Yandex Disk"),
-    GOOGLE_DRIVE("Google Диск", "Google Drive");
+    GOOGLE_DRIVE("Google Диск", "Google Drive"),
+    WEBDAV("WebDAV", "WebDAV");
 
     val displayName: String get() = I18n.tr(ruName, enName)
 }
@@ -27,23 +28,31 @@ data class CloudSyncConfig(
     val googleClientSecret: String = "",
     val localTreeUri: String = "",
     val localFolderLabel: String = "",
-    val tokenExpiresAtMillis: Long = 0L
+    val tokenExpiresAtMillis: Long = 0L,
+    val webDavUrl: String = "",
+    val webDavUsername: String = ""
 ) {
     val isConfigured: Boolean
         get() = remoteFolder.isNotBlank() && localTreeUri.isNotBlank() &&
             CloudInputParser.validateConfig(this) == null
 
     val hasCredential: Boolean
-        get() = CloudInputParser.cleanCredential(credential).isNotEmpty()
+        get() = if (provider == CloudProvider.WEBDAV) {
+            webDavUrl.isNotBlank() && webDavUsername.isNotBlank() && credential.isNotBlank()
+        } else {
+            CloudInputParser.cleanCredential(credential).isNotEmpty()
+        }
 
     fun clientIdFor(target: CloudProvider = provider): String = when (target) {
         CloudProvider.YANDEX_DISK -> yandexClientId.trim()
         CloudProvider.GOOGLE_DRIVE -> googleClientId.trim()
+        CloudProvider.WEBDAV -> ""
     }
 
     fun clientSecretFor(target: CloudProvider = provider): String = when (target) {
         CloudProvider.YANDEX_DISK -> yandexClientSecret.trim()
         CloudProvider.GOOGLE_DRIVE -> googleClientSecret.trim()
+        CloudProvider.WEBDAV -> ""
     }
 
     fun displayRemoteLabel(): String = when {
@@ -216,16 +225,34 @@ object CloudInputParser {
         }
     }
 
+    fun normalizeWebDavBaseUrl(input: String): String? {
+        val trimmed = input.trim().trimEnd('/')
+        if (trimmed.isEmpty() || trimmed.any { it <= ' ' }) return null
+        val withScheme = if (!trimmed.contains("://")) "https://$trimmed" else trimmed
+        val uri = try { URI(withScheme) } catch (_: Exception) { return null }
+        if (!uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank()) return null
+        val port = if (uri.port > 0 && uri.port != 443) ":${uri.port}" else ""
+        val path = uri.rawPath.orEmpty().trimEnd('/')
+        return "https://${uri.host.lowercase()}$port$path"
+    }
+
+    fun normalizeWebDavPath(input: String): String? {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return "/"
+        return normalizeYandexPath(trimmed)
+    }
+
     fun validateConfig(config: CloudSyncConfig): String? {
         val remote = config.remoteFolder.trim()
         if (remote.isEmpty()) {
             return when (config.provider) {
                 CloudProvider.YANDEX_DISK -> "Укажите публичную ссылку или путь к папке на Яндекс Диске"
                 CloudProvider.GOOGLE_DRIVE -> "Укажите ссылку или ID папки Google Диска"
+                CloudProvider.WEBDAV -> "Укажите путь к папке на WebDAV-сервере (например, / или /Книги)"
             }
         }
-        val cred = cleanCredential(config.credential)
-        if (cred.any { it <= ' ' }) {
+        val cred = if (config.provider == CloudProvider.WEBDAV) config.credential else cleanCredential(config.credential)
+        if (config.provider != CloudProvider.WEBDAV && cred.any { it <= ' ' }) {
             return "Токен или ключ не должен содержать пробелы и переносы строк"
         }
         when (config.provider) {
@@ -252,6 +279,17 @@ object CloudInputParser {
                 }
                 if (cred.isEmpty()) {
                     return "Для Google Диска укажите API-ключ (для папки по ссылке) или OAuth-токен"
+                }
+            }
+            CloudProvider.WEBDAV -> {
+                if (normalizeWebDavBaseUrl(config.webDavUrl) == null) {
+                    return "Укажите корректный HTTPS-адрес WebDAV (например, https://webdav.yandex.ru)"
+                }
+                if (config.webDavUsername.isBlank() || cred.isBlank()) {
+                    return "Укажите логин и пароль приложения для WebDAV"
+                }
+                if (normalizeWebDavPath(remote) == null) {
+                    return "Некорректный путь папки WebDAV (пример: /Книги)"
                 }
             }
         }

@@ -3,14 +3,17 @@
 
 sdk.dir=/path/to/Android/Sdk
 
-# Optional: OAuth credentials for built-in Yandex Disk & Google Drive sync
-# Yandex OAuth app (verification_code flow): https://oauth.yandex.ru/
+# Optional: Public OAuth Client IDs (no secrets required; embedded in public releases via RFC 8252 PKCE / Android native client)
+# Yandex OAuth app (verification_code + PKCE S256): https://oauth.yandex.ru/
 YandexClientID=
-YandexClientSecret=
 
-# Google Cloud OAuth 2.0 Client ID (Desktop app / loopback flow): https://console.cloud.google.com/
-GoogleClientID=
-GoogleClientSecret=
+# Google Cloud Android OAuth 2.0 Client ID (package app.inkhome + signing SHA-1, Custom URI scheme enabled, no secret):
+GoogleAndroidClientID=
+
+# Optional: Local-only private credentials (never embedded when -Pinkhome.publicRelease=true)
+# YandexClientSecret=
+# GoogleClientID=
+# GoogleClientSecret=
 
 # Optional: override default support email shown in Diagnostics
 # SupportEmail=vvbutovchenko@gmail.com

@@ -1,11 +1,17 @@
 package app.inkhome.integration.cloudsync
 
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
 import java.net.URI
 import java.net.URL
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 data class CloudHttpResponse(
     val statusCode: Int,
@@ -24,6 +30,13 @@ interface CloudHttpClient {
         formParams: Map<String, String>,
         isCancelled: () -> Boolean = { false }
     ): CloudHttpResponse = throw UnsupportedOperationException("POST form not implemented")
+
+    fun propfind(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        body: String = "",
+        isCancelled: () -> Boolean = { false }
+    ): CloudHttpResponse = throw UnsupportedOperationException("PROPFIND not implemented")
 
     fun downloadTo(
         url: String,
@@ -124,6 +137,214 @@ class HttpsUrlCloudHttpClient(
         } finally {
             conn.disconnect()
         }
+    }
+
+    override fun propfind(
+        url: String,
+        headers: Map<String, String>,
+        body: String,
+        isCancelled: () -> Boolean
+    ): CloudHttpResponse {
+        var currentUrl = url
+        var currentHeaders = headers
+        val initialHost = parseHttpsHost(url)
+        val payload = body.toByteArray(Charsets.UTF_8)
+
+        repeat(MAX_REDIRECTS + 1) { hop ->
+            if (isCancelled()) throw CloudCancelledException()
+            val uri = try {
+                URI(currentUrl)
+            } catch (e: Exception) {
+                throw CloudApiException("Некорректный адрес WebDAV", cause = e)
+            }
+            val host = parseHttpsHost(currentUrl)
+            val port = if (uri.port > 0) uri.port else 443
+            val rawTarget = buildString {
+                val p = uri.rawPath.orEmpty().ifEmpty { "/" }
+                append(p)
+                if (!uri.rawQuery.isNullOrEmpty()) append('?').append(uri.rawQuery)
+            }
+            val (statusCode, respHeaders, respBody) = executeHttpsRawRequest(
+                method = "PROPFIND",
+                host = host,
+                port = port,
+                target = rawTarget,
+                headers = currentHeaders.filterKeys {
+                    !it.equals("Authorization", ignoreCase = true) || host == initialHost
+                },
+                payload = payload,
+                isCancelled = isCancelled
+            )
+            if (statusCode in REDIRECT_CODES) {
+                val location = respHeaders["location"]
+                if (location.isNullOrBlank() || hop >= MAX_REDIRECTS) {
+                    throw CloudApiException("Слишком много перенаправлений WebDAV-сервера", httpStatus = statusCode)
+                }
+                val resolved = uri.resolve(location).toString()
+                val nextHost = parseHttpsHost(resolved)
+                if (nextHost != initialHost) {
+                    currentHeaders = currentHeaders.filterKeys { !it.equals("Authorization", ignoreCase = true) }
+                }
+                currentUrl = resolved
+            } else {
+                return CloudHttpResponse(statusCode, respBody)
+            }
+        }
+        throw CloudApiException("Слишком много перенаправлений WebDAV-сервера")
+    }
+
+    private fun executeHttpsRawRequest(
+        method: String,
+        host: String,
+        port: Int,
+        target: String,
+        headers: Map<String, String>,
+        payload: ByteArray,
+        isCancelled: () -> Boolean
+    ): Triple<Int, Map<String, String>, String> {
+        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        val socket = (factory.createSocket() as SSLSocket)
+        try {
+            socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
+            socket.soTimeout = readTimeoutMs
+            val params = socket.sslParameters
+            params.endpointIdentificationAlgorithm = "HTTPS"
+            runCatching { params.serverNames = listOf(SNIHostName(host)) }
+            socket.sslParameters = params
+            socket.startHandshake()
+
+            val reqHead = buildString {
+                append(method).append(' ').append(target).append(" HTTP/1.1\r\n")
+                append("Host: ").append(if (port == 443) host else "$host:$port").append("\r\n")
+                append("User-Agent: ").append(USER_AGENT).append("\r\n")
+                append("Accept: application/xml, text/xml, */*\r\n")
+                append("Connection: close\r\n")
+                headers.forEach { (k, v) ->
+                    if (k.none { it == '\r' || it == '\n' } && v.none { it == '\r' || it == '\n' }) {
+                        append(k).append(": ").append(v).append("\r\n")
+                    }
+                }
+                if (payload.isNotEmpty()) {
+                    append("Content-Length: ").append(payload.size).append("\r\n")
+                }
+                append("\r\n")
+            }.toByteArray(Charsets.UTF_8)
+
+            val out = socket.outputStream
+            out.write(reqHead)
+            if (payload.isNotEmpty()) out.write(payload)
+            out.flush()
+
+            val input = BufferedInputStream(socket.inputStream, BUFFER_SIZE)
+            val statusLine = readHttpLine(input, isCancelled)
+                ?: throw CloudApiException("Пустой ответ WebDAV-сервера")
+            val parts = statusLine.split(' ', limit = 3)
+            val code = parts.getOrNull(1)?.toIntOrNull()
+                ?: throw CloudApiException("Некорректный HTTP-статус WebDAV")
+
+            val respHeaders = LinkedHashMap<String, String>()
+            while (true) {
+                val line = readHttpLine(input, isCancelled) ?: break
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    val k = line.substring(0, colon).trim().lowercase()
+                    val v = line.substring(colon + 1).trim()
+                    respHeaders[k] = v
+                }
+            }
+
+            val transferEncoding = respHeaders["transfer-encoding"].orEmpty()
+            val contentLength = respHeaders["content-length"]?.toLongOrNull()
+            val bodyBytes = when {
+                transferEncoding.contains("chunked", ignoreCase = true) -> readChunkedBody(input, isCancelled)
+                contentLength != null && contentLength >= 0L -> readFixedBody(input, contentLength, isCancelled)
+                else -> readUntilEof(input, isCancelled)
+            }
+            return Triple(code, respHeaders, String(bodyBytes, Charsets.UTF_8))
+        } catch (e: CloudCancelledException) {
+            throw e
+        } catch (e: CloudApiException) {
+            throw e
+        } catch (e: IOException) {
+            throw CloudApiException("Ошибка сети при подключении к WebDAV", cause = e)
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun readHttpLine(input: InputStream, isCancelled: () -> Boolean): String? {
+        val buf = ByteArrayOutputStream()
+        var prev = -1
+        while (true) {
+            if (isCancelled()) throw CloudCancelledException()
+            val b = input.read()
+            if (b < 0) return if (buf.size() == 0) null else buf.toString(Charsets.UTF_8.name()).trimEnd('\r')
+            if (b == '\n'.code) {
+                val raw = buf.toByteArray()
+                val len = if (prev == '\r'.code && raw.isNotEmpty()) raw.size - 1 else raw.size
+                return String(raw, 0, len, Charsets.UTF_8)
+            }
+            if (buf.size() > 16 * 1024) throw CloudApiException("Слишком длинный заголовок WebDAV")
+            buf.write(b)
+            prev = b
+        }
+    }
+
+    private fun readChunkedBody(input: InputStream, isCancelled: () -> Boolean): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(BUFFER_SIZE)
+        var total = 0L
+        while (true) {
+            val sizeLine = readHttpLine(input, isCancelled)?.substringBefore(';')?.trim() ?: break
+            if (sizeLine.isEmpty()) continue
+            val chunkSize = sizeLine.toLongOrNull(16)
+                ?: throw CloudApiException("Некорректный chunked-ответ WebDAV")
+            if (chunkSize == 0L) break
+            var remaining = chunkSize
+            while (remaining > 0L) {
+                if (isCancelled()) throw CloudCancelledException()
+                val toRead = minOf(remaining, buf.size.toLong()).toInt()
+                val r = input.read(buf, 0, toRead)
+                if (r < 0) throw CloudApiException("Неполный ответ WebDAV-сервера")
+                total += r
+                if (total > MAX_JSON_BYTES) throw CloudApiException("Слишком большой ответ WebDAV-сервера")
+                out.write(buf, 0, r)
+                remaining -= r
+            }
+            readHttpLine(input, isCancelled) // trailing CRLF
+        }
+        return out.toByteArray()
+    }
+
+    private fun readFixedBody(input: InputStream, length: Long, isCancelled: () -> Boolean): ByteArray {
+        if (length > MAX_JSON_BYTES) throw CloudApiException("Слишком большой ответ WebDAV-сервера")
+        val out = ByteArrayOutputStream(length.toInt().coerceAtMost(65536))
+        val buf = ByteArray(BUFFER_SIZE)
+        var remaining = length
+        while (remaining > 0L) {
+            if (isCancelled()) throw CloudCancelledException()
+            val r = input.read(buf, 0, minOf(remaining, buf.size.toLong()).toInt())
+            if (r < 0) break
+            out.write(buf, 0, r)
+            remaining -= r
+        }
+        return out.toByteArray()
+    }
+
+    private fun readUntilEof(input: InputStream, isCancelled: () -> Boolean): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(BUFFER_SIZE)
+        var total = 0L
+        while (true) {
+            if (isCancelled()) throw CloudCancelledException()
+            val r = input.read(buf)
+            if (r < 0) break
+            total += r
+            if (total > MAX_JSON_BYTES) throw CloudApiException("Слишком большой ответ WebDAV-сервера")
+            out.write(buf, 0, r)
+        }
+        return out.toByteArray()
     }
 
     override fun downloadTo(
