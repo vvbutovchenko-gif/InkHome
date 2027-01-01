@@ -80,8 +80,10 @@ internal class HomeView(context: Context, private val send: (HomeAction) -> Unit
             setOnClickListener { send(action) }
         }
 
-    private var syncTitle = I18n.tr("Синхронизация", "Sync")
-    private var syncText: TextView? = null
+    private var syncTitle = I18n.tr("Синхронизация\nкниг с облаком", "Book sync\nwith cloud")
+    private var syncTitleView: TextView? = null
+    private var syncSubtitleView: TextView? = null
+    private var syncClickBox: View? = null
     private var updateAvailableVersion: String? = null
     private var updateContainer: LinearLayout? = null
     private var updateText: TextView? = null
@@ -138,12 +140,26 @@ internal class HomeView(context: Context, private val send: (HomeAction) -> Unit
 
     fun bindSync(label: String) {
         syncTitle = label
-        syncText?.let {
-            if (it.text != label) {
-                it.text = label
-                it.contentDescription = label
-            }
+        applySyncLabel()
+    }
+
+    private fun applySyncLabel() {
+        val titleTv = syncTitleView ?: return
+        val subTv = syncSubtitleView ?: return
+        val clickBox = syncClickBox
+        val parts = syncTitle.split('\n', limit = 2)
+        val mainText = parts[0].trim()
+        val subText = parts.getOrNull(1)?.trim().orEmpty()
+        if (titleTv.text != mainText) titleTv.text = mainText
+        if (subText.isNotEmpty()) {
+            if (subTv.text != subText) subTv.text = subText
+            subTv.visibility = View.VISIBLE
+            titleTv.textSize = (if (narrow) 13f else 14f)
+        } else {
+            subTv.visibility = View.GONE
+            titleTv.textSize = (if (narrow) 13f else 15f)
         }
+        clickBox?.contentDescription = if (subText.isNotEmpty()) "$mainText $subText" else mainText
     }
 
     fun bindUpdate(availableVersion: String?) {
@@ -238,7 +254,9 @@ internal class HomeView(context: Context, private val send: (HomeAction) -> Unit
         }
         lastLayoutKey = layoutKey
         column.removeAllViews()
-        syncText = null
+        syncTitleView = null
+        syncSubtitleView = null
+        syncClickBox = null
         updateContainer = null
         updateText = null
         dateTextView = null
@@ -301,24 +319,35 @@ internal class HomeView(context: Context, private val send: (HomeAction) -> Unit
             val bottomRow = box()
             bottomRow.gravity = Gravity.CENTER_VERTICAL
 
-            // Left half: Cloud Sync + settings menu (⋮)
+            // Left half: Cloud Book Sync + settings menu (⋮)
             val sync = box()
             sync.gravity = Gravity.CENTER
             sync.background = roundedBoxDrawable(context, radiusDp = 13f, strokeDp = 1.8f)
-            val primary = label(syncTitle, if (narrow) 13 else 15, 1).apply {
-                minHeight = px(54)
+            val syncCol = box(true).apply {
+                minimumHeight = px(54)
                 gravity = Gravity.CENTER
-                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-                setPadding(px(10), px(4), px(6), px(4))
-                contentDescription = syncTitle
+                setPadding(px(8), px(4), px(6), px(4))
                 setOnClickListener { send(HomeAction.Sync) }
             }
-            syncText = primary
-            sync.place(primary, weight = 1f, w = 0)
+            val primaryTitle = label("", if (narrow) 13 else 14, 1).apply {
+                gravity = Gravity.CENTER
+                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val primarySub = label("", if (narrow) 11 else 12, 1).apply {
+                gravity = Gravity.CENTER
+                setTextColor(0xff444444.toInt())
+            }
+            syncCol.place(primaryTitle)
+            syncCol.place(primarySub, top = 2)
+            syncTitleView = primaryTitle
+            syncSubtitleView = primarySub
+            syncClickBox = syncCol
+            applySyncLabel()
+            sync.place(syncCol, weight = 1f, w = 0)
             sync.addView(View(context).apply { setBackgroundColor(ink) },
                 LinearLayout.LayoutParams(px(1), px(26)))
             sync.place(button("", glyph(Glyph.MORE_VERT, 21), HomeAction.SyncSettings).apply {
-                contentDescription = I18n.tr("Настройки синхронизации", "Sync settings")
+                contentDescription = I18n.tr("Настройки синхронизации книг", "Book sync settings")
                 compoundDrawablePadding = 0
                 setPadding(px(10), 0, px(10), 0)
             }, w = 44)

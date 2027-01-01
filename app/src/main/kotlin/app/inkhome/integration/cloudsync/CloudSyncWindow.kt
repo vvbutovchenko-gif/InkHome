@@ -120,9 +120,8 @@ internal class CloudSyncWindow(
     private fun refreshButtonLabel() {
         val active = cloud.loadActiveConfigs()
         val label = when (active.size) {
-            0 -> I18n.tr("Облако", "Cloud sync")
-            1 -> I18n.tr("Синхронизация", "Sync")
-            else -> I18n.tr("Синхронизация", "Sync")
+            0 -> I18n.tr("Облако книг\nнастроить", "Cloud books\nset up")
+            else -> I18n.tr("Синхронизация\nкниг с облаком", "Book sync\nwith cloud")
         }
         bindButton(label)
     }

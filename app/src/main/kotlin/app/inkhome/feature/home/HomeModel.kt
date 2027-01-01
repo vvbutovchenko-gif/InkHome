@@ -21,7 +21,7 @@ internal enum class ShelfMode(private val ru: String, private val en: String) {
 internal enum class Strip(private val ru: String, private val en: String) {
     QUICK("Быстрые действия", "Quick actions"),
     APPS("Приложения", "Apps"),
-    SYNC("Синхронизация и обновление", "Sync & updates");
+    SYNC("Облако книг и обновление", "Cloud books & updates");
 
     val label: String get() = I18n.tr(ru, en)
 }
