@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Google Search Console verification tag: replace with your token after enabling GitHub Pages -->
+  <!-- <meta name="google-site-verification" content="YOUR_VERIFICATION_TOKEN" /> -->
+  <title>InkHome — Minimalist E-Ink Launcher for Android Readers</title>
+  <meta name="description" content="InkHome is a free, open-source, 100% client-side Android launcher for E-Ink e-readers with local library management and one-way cloud book sync (Google Drive, Yandex Disk, WebDAV).">
+  <style>
+    :root { --ink: #111111; --muted: #555555; --line: #dcdcdc; --bg: #ffffff; --card: #fafafa; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+      line-height: 1.6;
+    }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+    header { display: flex; align-items: center; gap: 18px; border-bottom: 2px solid var(--ink); padding-bottom: 20px; }
+    header img { width: 72px; height: 72px; border-radius: 14px; flex: 0 0 auto; }
+    h1 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: 2rem; line-height: 1.15; }
+    .subtitle { margin: 4px 0 0; color: var(--muted); font-size: 1rem; }
+    nav { margin: 16px 0 28px; display: flex; flex-wrap: wrap; gap: 10px; }
+    .btn {
+      display: inline-block;
+      padding: 9px 16px;
+      border-radius: 10px;
+      border: 1.5px solid var(--ink);
+      color: var(--ink);
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.95rem;
+    }
+    .btn.primary { background: var(--ink); color: #ffffff; }
+    h2 { font-family: Georgia, "Times New Roman", serif; margin-top: 32px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; margin-top: 14px; }
+    .card { border: 1.5px solid var(--line); border-radius: 12px; padding: 14px 16px; background: var(--card); }
+    .card h3 { margin: 0 0 6px; font-size: 1.05rem; }
+    .card p { margin: 0; color: var(--muted); font-size: 0.94rem; }
+    .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-top: 16px; }
+    .shots img { width: 100%; border: 1.5px solid var(--ink); border-radius: 10px; }
+    .notice {
+      margin-top: 20px;
+      padding: 14px 16px;
+      border: 1.5px solid var(--ink);
+      border-radius: 12px;
+      background: #ffffff;
+    }
+    footer {
+      margin-top: 48px;
+      padding-top: 18px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 0.9rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    footer a { color: var(--ink); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <img src="assets/logo-120x120.png" alt="InkHome logo" width="72" height="72">
+      <div>
+        <h1>InkHome</h1>
+        <p class="subtitle">Minimalist, open-source E-Ink launcher for Android e-readers (<code>app.inkhome</code>)</p>
+      </div>
+    </header>
+
+    <nav>
+      <a class="btn primary" href="https://github.com/vvbutovchenko-gif/InkHome/releases">Download APK (GitHub Releases)</a>
+      <a class="btn" href="https://github.com/vvbutovchenko-gif/InkHome">Source Code</a>
+      <a class="btn" href="privacy.html">Privacy Policy</a>
+      <a class="btn" href="terms.html">Terms of Service</a>
+    </nav>
+
+    <p>
+      <strong>InkHome</strong> is a lightweight, high-contrast Android launcher designed specifically for E-Ink e-readers
+      (originally crafted for Meebook E6 / MEE OS and compatible with Android 9–15 E-Ink devices).
+      It runs <strong>100% locally on the user's device</strong> with zero animations, zero background services, zero analytics, and no developer backend servers.
+    </p>
+
+    <div class="grid">
+      <div class="card">
+        <h3>Recent Books &amp; Library</h3>
+        <p>Clean E-Ink bookshelf with cover previews, local SAF folder library, search, sorting, and opening in your preferred reader app (AlReaderX, Moon+ Reader, KOReader, etc.).</p>
+      </div>
+      <div class="card">
+        <h3>One-Way Cloud Book Sync</h3>
+        <p>Manually download your e-books (.epub, .fb2, .pdf, .djvu, .mobi, .txt) from Google Drive, Yandex Disk, or WebDAV directly into a local folder on your reader. Never deletes or modifies cloud files.</p>
+      </div>
+      <div class="card">
+        <h3>E-Ink Display &amp; Wallpapers</h3>
+        <p>1-tap Wi-Fi toggle, synchronized frontlight slider, hardware E-Ink full refresh, dynamic sleep/power-off book cover wallpapers, and cold-boot reading resume.</p>
+      </div>
+    </div>
+
+    <div class="notice">
+      <strong>How InkHome uses Google Drive (<code>drive.readonly</code>):</strong>
+      When a user explicitly signs in to Google Drive inside InkHome, the app uses read-only access solely to display the user's Drive folders so they can choose a book folder and download e-book files directly onto their e-reader.
+      InkHome has <strong>no backend server</strong> — all communication goes directly between the user's Android device and Google APIs, and OAuth tokens are stored exclusively in private local storage on the device.
+      Read the full <a href="privacy.html">Privacy Policy</a>.
+    </div>
+
+    <h2>E-Ink Screenshots</h2>
+    <div class="shots">
+      <img src="screenshots/home.png" alt="InkHome Home Shelf">
+      <img src="screenshots/library.png" alt="InkHome Local Library">
+      <img src="screenshots/screen.png" alt="InkHome Screen Controls">
+      <img src="screenshots/settings.png" alt="InkHome Settings">
+    </div>
+
+    <h2>О проекте (Русский)</h2>
+    <p>
+      <strong>InkHome</strong> — бесплатный минималистичный Android-лаунчер с открытым исходным кодом для электронных книг на E-Ink
+      (Meebook E6 и других Android-ридеров). Приложение работает <strong>полностью локально на устройстве</strong>, без фоновых служб,
+      телеметрии и собственных серверов. Поддерживает локальную библиотеку, управление подсветкой и экраном, динамические заставки обложками книг и
+      одностороннюю синхронизацию книг с Google Диском, Яндекс Диском и WebDAV.
+    </p>
+
+    <footer>
+      <span>&copy; spartan327 · MIT License · Contact: <a href="mailto:vvbutovchenko@gmail.com">vvbutovchenko@gmail.com</a></span>
+      <span>
+        <a href="privacy.html">Privacy Policy</a> ·
+        <a href="terms.html">Terms of Service</a> ·
+        <a href="https://github.com/vvbutovchenko-gif/InkHome">GitHub</a>
+      </span>
+    </footer>
+  </div>
+</body>
+</html>

@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy Policy — InkHome</title>
+  <style>
+    :root { --ink: #111111; --muted: #555555; --line: #dcdcdc; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: var(--ink);
+      background: #ffffff;
+      line-height: 1.65;
+    }
+    .wrap { max-width: 820px; margin: 0 auto; padding: 32px 20px 64px; }
+    header { display: flex; align-items: center; gap: 14px; border-bottom: 2px solid var(--ink); padding-bottom: 16px; margin-bottom: 24px; }
+    header img { width: 48px; height: 48px; border-radius: 10px; }
+    h1 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: 1.8rem; }
+    .meta { color: var(--muted); font-size: 0.92rem; margin-top: 4px; }
+    h2 { font-family: Georgia, "Times New Roman", serif; margin-top: 28px; border-bottom: 1px solid var(--line); padding-bottom: 5px; font-size: 1.25rem; }
+    code { background: #f2f2f2; padding: 2px 5px; border-radius: 4px; font-size: 0.92em; }
+    .box { border: 1.5px solid var(--ink); border-radius: 10px; padding: 14px 16px; margin: 16px 0; background: #fafafa; }
+    a { color: var(--ink); }
+    footer { margin-top: 44px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 0.9rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <img src="assets/logo-120x120.png" alt="InkHome logo" width="48" height="48">
+      <div>
+        <h1>Privacy Policy — InkHome</h1>
+        <div class="meta">App package: <code>app.inkhome</code> · Last updated: January 2027 · <a href="index.html">Back to Home</a></div>
+      </div>
+    </header>
+
+    <div class="box">
+      <strong>Summary:</strong> InkHome is a free, open-source, <strong>100% client-side Android application</strong>.
+      We operate <strong>no backend servers</strong>, collect <strong>no personal data</strong>, run <strong>no analytics or advertisements</strong>,
+      and never transmit your files, reading history, or OAuth tokens to the developer or any third party.
+    </div>
+
+    <h2>1. Developer &amp; Contact Information</h2>
+    <p>
+      InkHome is developed as an independent open-source project by <strong>spartan327</strong>.
+      Source code is publicly auditable at <a href="https://github.com/vvbutovchenko-gif/InkHome">github.com/vvbutovchenko-gif/InkHome</a>.
+      For privacy inquiries or support, contact: <a href="mailto:vvbutovchenko@gmail.com">vvbutovchenko@gmail.com</a>.
+    </p>
+
+    <h2>2. Architecture: 100% Local / Client-Side Only</h2>
+    <p>
+      InkHome executes entirely on your Android e-reader. The developer does not run any cloud server, proxy, database, or telemetry endpoint.
+      All network connections initiated by InkHome occur solely at the user's explicit request (or optional Wi-Fi release-version checks to GitHub Releases)
+      and communicate directly from your device to the chosen service over HTTPS.
+    </p>
+
+    <h2>3. Google Drive API Data Access &amp; Limited Use</h2>
+    <p>
+      Connecting Google Drive is completely optional. If you choose to connect your Google Drive account to synchronize your e-books, InkHome requests only the following read-only OAuth 2.0 scope:
+    </p>
+    <ul>
+      <li><code>https://www.googleapis.com/auth/drive.readonly</code> — strictly read-only access to browse folders and download supported e-book files (<code>.epub</code>, <code>.fb2</code>, <code>.fb2.zip</code>, <code>.pdf</code>, <code>.txt</code>, <code>.djvu</code>, <code>.mobi</code>, <code>.azw3</code>, <code>.rtf</code>, <code>.doc</code>, <code>.docx</code>).</li>
+    </ul>
+    <p><strong>How InkHome uses Google user data:</strong></p>
+    <ul>
+      <li><strong>Folder browsing:</strong> Lists folder names inside your Google Drive solely so you can visually pick which folder contains your books.</li>
+      <li><strong>One-way additive download:</strong> Copies book files from your selected Drive folder into the local folder you selected via Android Storage Access Framework (SAF). InkHome <strong>never uploads, modifies, shares, or deletes</strong> any file on your Google Drive.</li>
+      <li><strong>No external transfer:</strong> Files, folder listings, and OAuth tokens never leave your device and are never sent to the developer or any third party.</li>
+      <li><strong>No AI / ML training &amp; no advertising:</strong> Google user data is never used for advertising, profiling, data brokering, or training generalized AI/ML models.</li>
+    </ul>
+    <div class="box">
+      <strong>Google API Services User Data Policy Compliance:</strong><br>
+      InkHome's use and transfer to any other app of information received from Google APIs will adhere to the
+      <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
+      including the Limited Use requirements.
+    </div>
+
+    <h2>4. Data Storage, Security &amp; Retention</h2>
+    <ul>
+      <li><strong>Local-only storage:</strong> OAuth 2.0 access tokens, refresh tokens, and sync configuration are stored exclusively on your device in Android's private app storage (<code>Context.MODE_PRIVATE</code>).</li>
+      <li><strong>No cloud backup of credentials:</strong> Android auto-backup and device-to-device transfer of private app preferences are explicitly disabled (<code>android:allowBackup="false"</code>).</li>
+      <li><strong>Transport security:</strong> All API requests enforce HTTPS (<code>android:usesCleartextTraffic="false"</code>). Credential input screens enable <code>FLAG_SECURE</code> to prevent screenshots.</li>
+      <li><strong>Retention:</strong> Data remains on your device only for as long as you keep the account connected in InkHome.</li>
+    </ul>
+
+    <h2>5. Data Deletion &amp; Revoking Access</h2>
+    <p>You can delete all stored credentials and revoke InkHome's access at any time:</p>
+    <ul>
+      <li><strong>Inside InkHome:</strong> Open Cloud Sync settings (<code>⋮</code>) → <em>Reset cloud</em> (or <em>Reset all cloud accounts</em>) to immediately erase all stored OAuth tokens and configuration from your device.</li>
+      <li><strong>Uninstalling InkHome:</strong> Removes all app preferences and tokens completely from Android.</li>
+      <li><strong>Revoking Google permissions:</strong> Visit <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>, select <strong>InkHome</strong>, and click <strong>Remove Access</strong>.</li>
+    </ul>
+    <p>Because the developer operates no server and stores no user data remotely, deleting credentials locally and revoking access in your Google Account completely removes all data associated with InkHome.</p>
+
+    <h2>6. Other Optional Integrations</h2>
+    <ul>
+      <li><strong>Yandex Disk &amp; WebDAV:</strong> Optional one-way book sync communicating directly over HTTPS between your device and Yandex Disk or your chosen WebDAV server.</li>
+      <li><strong>GitHub Releases Update Check:</strong> Optional check against <code>api.github.com/repos/vvbutovchenko-gif/InkHome/releases/latest</code> when Wi-Fi is active; sends no personal data or device identifiers. Can be disabled in Update settings.</li>
+      <li><strong>Opt-in Crash Diagnostics:</strong> Disabled by default. If manually enabled by the user, a single sanitized crash report (with tokens, emails, and file paths stripped) is stored locally and is only shared if the user explicitly sends it via their own email app.</li>
+    </ul>
+
+    <h2>7. Changes to This Policy</h2>
+    <p>
+      If this Privacy Policy is updated, the revised version will be posted on this page with an updated revision date.
+    </p>
+
+    <hr>
+    <h2>Политика конфиденциальности (кратко на русском)</h2>
+    <p>
+      <strong>InkHome</strong> — бесплатное open-source приложение, работающее <strong>полностью локально на вашем устройстве</strong>.
+      У разработчика нет собственных серверов, аналитики и телеметрии. При подключении <strong>Google Диска</strong> используется только право чтения
+      (<code>drive.readonly</code>) для выбора папки и одностороннего скачивания книг прямо на вашу читалку; файлы и токены никуда не передаются,
+      не используются для рекламы или обучения ИИ и полностью соответствуют
+      <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy (Limited Use)</a>.
+      Токены хранятся только в защищённой локальной памяти приложения и мгновенно удаляются кнопкой «Сбросить облако» или удалением приложения;
+      доступ также можно отозвать в <a href="https://myaccount.google.com/permissions">настройках аккаунта Google</a>.
+      Контакты: <a href="mailto:vvbutovchenko@gmail.com">vvbutovchenko@gmail.com</a>.
+    </p>
+
+    <footer>
+      <a href="index.html">Home</a> · <a href="terms.html">Terms of Service</a> · <a href="https://github.com/vvbutovchenko-gif/InkHome">GitHub Repository</a>
+    </footer>
+  </div>
+</body>
+</html>
