@@ -9,7 +9,8 @@ import app.inkhome.feature.panel.PanelColors
 
 internal enum class Glyph {
     BOOK, FOLDER, SHELF, GRID, GEAR, SUN, SCREEN, EMPTY, SLIDERS, WIFI, SYNC,
-    LAYOUT, PINS, EYE, GESTURE, POWER, WALLPAPER, HOME, CLOSE, MORE_VERT, DOC, DOWNLOAD
+    LAYOUT, PINS, EYE, GESTURE, POWER, WALLPAPER, HOME, CLOSE, MORE_VERT, DOC,
+    DOWNLOAD, CHECK_CIRCLE, WARNING
 }
 
 internal class HomeGlyph(
@@ -210,6 +211,27 @@ internal class HomeGlyph(
                     lineTo(20f, 19.5f)
                     lineTo(20f, 16f)
                 }, pen)
+            }
+            Glyph.CHECK_CIRCLE -> {
+                drawCircle(12f, 12f, 9f, pen)
+                drawPath(Path().apply {
+                    moveTo(8f, 12.2f)
+                    lineTo(10.8f, 15f)
+                    lineTo(16.2f, 9.2f)
+                }, pen)
+            }
+            Glyph.WARNING -> {
+                drawPath(Path().apply {
+                    moveTo(12f, 3.2f)
+                    lineTo(21.2f, 19.6f)
+                    lineTo(2.8f, 19.6f)
+                    close()
+                }, pen)
+                drawLine(12f, 9.2f, 12f, 13.8f, pen)
+                val prevStyle = pen.style
+                pen.style = Paint.Style.FILL
+                drawCircle(12f, 16.8f, 1.15f, pen)
+                pen.style = prevStyle
             }
         }
         restore()

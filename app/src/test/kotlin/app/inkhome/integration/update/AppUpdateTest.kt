@@ -73,4 +73,38 @@ class AppUpdateTest {
         )
         assertNull(AppUpdateParser.parseSha256("not-a-hash"))
     }
+
+    @Test
+    fun resolvesHomeUpdateBadgeAcrossAllStates() {
+        val release = GitHubReleaseInfo(
+            tagName = "v1.3.2",
+            version = "1.3.2",
+            releaseNotes = "",
+            apkName = "InkHome-1.3.2-release.apk",
+            apkUrl = "https://github.com/vvbutovchenko-gif/InkHome/releases/download/v1.3.2/InkHome-1.3.2-release.apk",
+            apkSizeBytes = 600_000L,
+            sha256Url = null,
+            htmlUrl = "https://github.com/vvbutovchenko-gif/InkHome/releases/tag/v1.3.2"
+        )
+
+        // Default / up-to-date states show UpToDate badge
+        assertEquals(UpdateBadge.UpToDate, UpdateBadgeResolver.resolve(AppUpdateState.Idle, null, true, true))
+        assertEquals(UpdateBadge.UpToDate, UpdateBadgeResolver.resolve(AppUpdateState.UpToDate(100L), null, true, true))
+
+        // Available release always wins over error
+        assertEquals(
+            UpdateBadge.Available("1.3.2"),
+            UpdateBadgeResolver.resolve(AppUpdateState.Error("err", release, silent = true), release, true, true)
+        )
+
+        // Silent failure shows CheckFailed ONLY when Wi-Fi is active and auto-check is enabled
+        val silentErr = AppUpdateState.Error("timeout", null, silent = true)
+        assertEquals(UpdateBadge.CheckFailed, UpdateBadgeResolver.resolve(silentErr, null, autoCheckEnabled = true, wifiActive = true))
+        assertEquals(UpdateBadge.UpToDate, UpdateBadgeResolver.resolve(silentErr, null, autoCheckEnabled = true, wifiActive = false))
+        assertEquals(UpdateBadge.UpToDate, UpdateBadgeResolver.resolve(silentErr, null, autoCheckEnabled = false, wifiActive = true))
+
+        // Explicit manual failure shows CheckFailed
+        val manualErr = AppUpdateState.Error("timeout", null, silent = false)
+        assertEquals(UpdateBadge.CheckFailed, UpdateBadgeResolver.resolve(manualErr, null, autoCheckEnabled = false, wifiActive = false))
+    }
 }

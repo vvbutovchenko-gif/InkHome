@@ -34,11 +34,12 @@ import java.util.Locale
  */
 internal class AppUpdateWindow(
     private val host: Activity,
-    private val onStateForHome: (GitHubReleaseInfo?) -> Unit
+    private val onBadgeForHome: (UpdateBadge) -> Unit
 ) {
     private val session = AppUpdateSession.get(host)
     private var dialog: Dialog? = null
     private var pendingInstallAfterPermission: File? = null
+    private var wifiEnabled: Boolean? = null
 
     private var statusTitleView: TextView? = null
     private var statusDetailsView: TextView? = null
@@ -49,7 +50,7 @@ internal class AppUpdateWindow(
     private var autoToggleBtn: Button? = null
 
     private val listener: (AppUpdateState) -> Unit = { state ->
-        onStateForHome(session.availableRelease())
+        onBadgeForHome(session.homeBadge(wifiEnabled))
         if (dialog?.isShowing == true) {
             render(state)
         }
@@ -69,9 +70,11 @@ internal class AppUpdateWindow(
     }
 
     fun onWifiChanged(enabled: Boolean?) {
+        wifiEnabled = enabled
         if (enabled == true) {
             session.maybeCheckSilently()
         }
+        onBadgeForHome(session.homeBadge(wifiEnabled))
     }
 
     fun close() {
@@ -368,7 +371,11 @@ internal class AppUpdateWindow(
                 }
             }
             is AppUpdateState.Error -> {
-                titleTv.text = I18n.tr("Ошибка обновления", "Update error")
+                titleTv.text = if (state.silent) {
+                    I18n.tr("Ошибка автопроверки", "Auto-check failed")
+                } else {
+                    I18n.tr("Ошибка обновления", "Update error")
+                }
                 detailsTv.text = state.message
                 val known = state.knownRelease
                 if (known != null) {

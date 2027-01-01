@@ -39,6 +39,12 @@ internal data class GitHubReleaseInfo(
     val htmlUrl: String
 )
 
+internal sealed interface UpdateBadge {
+    data object UpToDate : UpdateBadge
+    data class Available(val version: String) : UpdateBadge
+    data object CheckFailed : UpdateBadge
+}
+
 internal sealed interface AppUpdateState {
     data object Idle : AppUpdateState
     data object Checking : AppUpdateState
@@ -50,7 +56,27 @@ internal sealed interface AppUpdateState {
         val totalBytes: Long
     ) : AppUpdateState
     data class ReadyToInstall(val release: GitHubReleaseInfo, val apkPath: String) : AppUpdateState
-    data class Error(val message: String, val knownRelease: GitHubReleaseInfo? = null) : AppUpdateState
+    data class Error(
+        val message: String,
+        val knownRelease: GitHubReleaseInfo? = null,
+        val silent: Boolean = false
+    ) : AppUpdateState
+}
+
+internal object UpdateBadgeResolver {
+    fun resolve(
+        state: AppUpdateState,
+        availableRelease: GitHubReleaseInfo?,
+        autoCheckEnabled: Boolean,
+        wifiActive: Boolean
+    ): UpdateBadge {
+        if (availableRelease != null) return UpdateBadge.Available(availableRelease.version)
+        if (state is AppUpdateState.Error) {
+            if (!state.silent) return UpdateBadge.CheckFailed
+            if (autoCheckEnabled && wifiActive) return UpdateBadge.CheckFailed
+        }
+        return UpdateBadge.UpToDate
+    }
 }
 
 internal object AppUpdateParser {

@@ -53,7 +53,7 @@ open class MainActivity : WakeActivity() {
     }
     private val crashLogWindow by lazy { CrashLogWindow(this) }
     private val updateWindow by lazy {
-        AppUpdateWindow(this) { rel -> desktop.view.bindUpdate(rel?.version) }
+        AppUpdateWindow(this, desktop.view::bindUpdate)
     }
     private var opening = false
     private var bootResumeInFlight = false

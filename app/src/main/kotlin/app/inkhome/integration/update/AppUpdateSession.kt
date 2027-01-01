@@ -39,8 +39,16 @@ internal class AppUpdateSession private constructor(context: Context) {
         val cached = store.loadCachedRelease(BuildConfig.VERSION_NAME)
         if (cached == null) {
             cleanupUpdatesDirAsync()
-            val last = store.lastCheckedAtMillis()
-            return if (last > 0L) AppUpdateState.UpToDate(last) else AppUpdateState.Idle
+            val lastOk = store.lastCheckedAtMillis()
+            val lastFail = store.lastFailedAtMillis()
+            if (lastFail > lastOk && store.isAutoCheckEnabled() && isNetworkConnected()) {
+                val msg = store.lastErrorMessage() ?: I18n.tr(
+                    "Не удалось проверить обновления на GitHub.",
+                    "Failed to check GitHub for updates."
+                )
+                return AppUpdateState.Error(msg, knownRelease = null, silent = true)
+            }
+            return if (lastOk > 0L) AppUpdateState.UpToDate(lastOk) else AppUpdateState.Idle
         }
         val existingApk = File(ApkUpdateFileProvider.updatesDir(appContext), sanitizeApkName(cached.apkName))
         return if (existingApk.isFile && existingApk.length() > 0L && cached.apkSizeBytes > 0L &&
@@ -62,11 +70,36 @@ internal class AppUpdateSession private constructor(context: Context) {
         else -> store.loadCachedRelease(BuildConfig.VERSION_NAME)
     }
 
+    fun homeBadge(wifiEnabled: Boolean?): UpdateBadge {
+        val wifiActive = when (wifiEnabled) {
+            true -> true
+            false -> false
+            null -> isNetworkConnected()
+        }
+        return UpdateBadgeResolver.resolve(
+            state = currentState,
+            availableRelease = availableRelease(),
+            autoCheckEnabled = store.isAutoCheckEnabled(),
+            wifiActive = wifiActive
+        )
+    }
+
     fun isAutoCheckEnabled(): Boolean = store.isAutoCheckEnabled()
 
     fun setAutoCheckEnabled(enabled: Boolean) {
         store.setAutoCheckEnabled(enabled)
-        if (enabled) maybeCheckSilently()
+        if (enabled) {
+            maybeCheckSilently()
+        } else {
+            store.clearCheckFailure()
+            val s = currentState
+            if (s is AppUpdateState.Error && s.silent && s.knownRelease == null) {
+                val last = store.lastCheckedAtMillis()
+                publish(if (last > 0L) AppUpdateState.UpToDate(last) else AppUpdateState.Idle)
+            } else {
+                publish(s)
+            }
+        }
     }
 
     fun lastCheckedAtMillis(): Long = store.lastCheckedAtMillis()
@@ -285,18 +318,18 @@ internal class AppUpdateSession private constructor(context: Context) {
                 publish(AppUpdateState.UpToDate(now))
             }
         } catch (e: Exception) {
-            store.recordCheckFailure(now)
-            if (!silent) {
-                publish(
-                    AppUpdateState.Error(
-                        I18n.tr(
-                            "Не удалось проверить обновления на GitHub (${e.message ?: "ошибка сети"}).",
-                            "Failed to check GitHub for updates (${e.message ?: "network error"})."
-                        ),
-                        store.loadCachedRelease(BuildConfig.VERSION_NAME)
-                    )
+            val msg = I18n.tr(
+                "Не удалось проверить обновления на GitHub (${e.message ?: "ошибка сети"}).",
+                "Failed to check GitHub for updates (${e.message ?: "network error"})."
+            )
+            store.recordCheckFailure(now, msg)
+            publish(
+                AppUpdateState.Error(
+                    msg,
+                    store.loadCachedRelease(BuildConfig.VERSION_NAME),
+                    silent = silent
                 )
-            }
+            )
         }
     }
 

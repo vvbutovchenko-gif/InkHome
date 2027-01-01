@@ -15,10 +15,13 @@ internal class AppUpdateStore(context: Context) {
 
     fun lastFailedAtMillis(): Long = prefs.getLong(KEY_LAST_FAIL_MS, 0L)
 
+    fun lastErrorMessage(): String? = prefs.getString(KEY_LAST_FAIL_MSG, null)?.takeIf { it.isNotBlank() }
+
     fun recordCheckSuccess(nowMillis: Long, release: GitHubReleaseInfo?) {
         val ed = prefs.edit()
             .putLong(KEY_LAST_CHECK_MS, nowMillis)
             .remove(KEY_LAST_FAIL_MS)
+            .remove(KEY_LAST_FAIL_MSG)
         if (release != null) {
             ed.putString(KEY_REL_TAG, release.tagName)
                 .putString(KEY_REL_VER, release.version)
@@ -34,8 +37,15 @@ internal class AppUpdateStore(context: Context) {
         ed.apply()
     }
 
-    fun recordCheckFailure(nowMillis: Long) {
-        prefs.edit().putLong(KEY_LAST_FAIL_MS, nowMillis).apply()
+    fun recordCheckFailure(nowMillis: Long, message: String? = null) {
+        val ed = prefs.edit().putLong(KEY_LAST_FAIL_MS, nowMillis)
+        if (!message.isNullOrBlank()) ed.putString(KEY_LAST_FAIL_MSG, message)
+        else ed.remove(KEY_LAST_FAIL_MSG)
+        ed.apply()
+    }
+
+    fun clearCheckFailure() {
+        prefs.edit().remove(KEY_LAST_FAIL_MS).remove(KEY_LAST_FAIL_MSG).apply()
     }
 
     fun loadCachedRelease(currentVersion: String): GitHubReleaseInfo? {
@@ -81,6 +91,7 @@ internal class AppUpdateStore(context: Context) {
         private const val KEY_AUTO_CHECK = "auto_check_wifi"
         private const val KEY_LAST_CHECK_MS = "last_check_ms"
         private const val KEY_LAST_FAIL_MS = "last_fail_ms"
+        private const val KEY_LAST_FAIL_MSG = "last_fail_msg"
         private const val KEY_REL_TAG = "rel_tag"
         private const val KEY_REL_VER = "rel_ver"
         private const val KEY_REL_NOTES = "rel_notes"

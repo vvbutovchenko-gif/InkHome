@@ -84,7 +84,8 @@ internal class HomeView(context: Context, private val send: (HomeAction) -> Unit
     private var syncTitleView: TextView? = null
     private var syncSubtitleView: TextView? = null
     private var syncClickBox: View? = null
-    private var updateAvailableVersion: String? = null
+    private var updateBadge: app.inkhome.integration.update.UpdateBadge =
+        app.inkhome.integration.update.UpdateBadge.UpToDate
     private var updateContainer: LinearLayout? = null
     private var updateText: TextView? = null
     private var dateLabel = PanelTimeFormatter.formatDate(System.currentTimeMillis())
@@ -162,35 +163,42 @@ internal class HomeView(context: Context, private val send: (HomeAction) -> Unit
         clickBox?.contentDescription = if (subText.isNotEmpty()) "$mainText $subText" else mainText
     }
 
-    fun bindUpdate(availableVersion: String?) {
-        val cleaned = availableVersion?.trim()?.takeIf { it.isNotEmpty() }
-        updateAvailableVersion = cleaned
+    fun bindUpdate(badge: app.inkhome.integration.update.UpdateBadge) {
+        updateBadge = badge
         applyUpdatePillStyle()
     }
 
     private fun applyUpdatePillStyle() {
         val container = updateContainer ?: return
         val tv = updateText ?: return
-        val ver = updateAvailableVersion
-        val hasUpdate = ver != null
-        val text = if (hasUpdate) {
-            I18n.tr("Обновление · $ver", "Update · $ver")
-        } else {
-            I18n.tr("Обновление", "Updates")
+        val badge = updateBadge
+        val iconSize = px(if (narrow) 18 else 20)
+        when (badge) {
+            is app.inkhome.integration.update.UpdateBadge.Available -> {
+                container.background = roundedBoxDrawable(context, fillColor = ink, radiusDp = 13f, strokeDp = 1.8f)
+                tv.text = I18n.tr("Обновление · ${badge.version}", "Update · ${badge.version}")
+                tv.setTextColor(Color.WHITE)
+                tv.contentDescription = I18n.tr("Доступно обновление ${badge.version}", "Update ${badge.version} available")
+                tv.compoundDrawablePadding = px(6)
+                tv.setCompoundDrawablesWithIntrinsicBounds(HomeGlyph(Glyph.DOWNLOAD, iconSize, Color.WHITE), null, null, null)
+            }
+            app.inkhome.integration.update.UpdateBadge.CheckFailed -> {
+                container.background = roundedBoxDrawable(context, fillColor = Color.WHITE, radiusDp = 13f, strokeDp = 1.8f)
+                tv.text = I18n.tr("Обновление", "Updates")
+                tv.setTextColor(ink)
+                tv.contentDescription = I18n.tr("Ошибка проверки обновлений", "Update check failed")
+                tv.compoundDrawablePadding = px(6)
+                tv.setCompoundDrawablesWithIntrinsicBounds(HomeGlyph(Glyph.WARNING, iconSize, ink), null, null, null)
+            }
+            app.inkhome.integration.update.UpdateBadge.UpToDate -> {
+                container.background = roundedBoxDrawable(context, fillColor = Color.WHITE, radiusDp = 13f, strokeDp = 1.8f)
+                tv.text = I18n.tr("Обновление", "Updates")
+                tv.setTextColor(ink)
+                tv.contentDescription = I18n.tr("Текущая версия актуальна, проверить обновления", "Up to date, check for updates")
+                tv.compoundDrawablePadding = px(6)
+                tv.setCompoundDrawablesWithIntrinsicBounds(HomeGlyph(Glyph.CHECK_CIRCLE, iconSize, ink), null, null, null)
+            }
         }
-        val fg = if (hasUpdate) Color.WHITE else ink
-        val bg = if (hasUpdate) ink else Color.WHITE
-        container.background = roundedBoxDrawable(context, fillColor = bg, radiusDp = 13f, strokeDp = 1.8f)
-        tv.text = text
-        tv.setTextColor(fg)
-        tv.contentDescription = if (hasUpdate) {
-            I18n.tr("Доступно обновление $ver", "Update $ver available")
-        } else {
-            I18n.tr("Проверить обновления InkHome", "Check InkHome updates")
-        }
-        val icon = HomeGlyph(Glyph.DOWNLOAD, px(if (narrow) 18 else 20), fg)
-        tv.compoundDrawablePadding = px(6)
-        tv.setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null)
     }
 
     private fun populateBooks(
