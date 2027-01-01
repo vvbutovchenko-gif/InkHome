@@ -35,7 +35,9 @@ class CloudSyncEngine(
     private val isNetworkAvailable: () -> Boolean,
     private val refreshCatalog: (treeUri: String) -> CatalogRefreshSummary,
     private val refreshAccessToken: ((CloudSyncConfig, () -> Boolean) -> CloudSyncConfig?)? = null,
-    private val refreshCatalogs: ((treeUris: List<String>) -> CatalogRefreshSummary)? = null
+    private val refreshCatalogs: ((treeUris: List<String>) -> CatalogRefreshSummary)? = null,
+    private val refreshTokenDetailed: ((CloudSyncConfig, () -> Boolean) -> CloudTokenRefreshResult)? = null,
+    private val clockMillis: () -> Long = { System.currentTimeMillis() }
 ) {
     fun syncAll(
         configs: List<CloudSyncConfig>,
@@ -104,11 +106,21 @@ class CloudSyncEngine(
         }
 
         if (!anyCompleted) {
+            val authNeeded = reports.firstOrNull { it.outcome is CloudSyncOutcome.AuthRequired }
+            if (authNeeded != null && reports.all { it.outcome is CloudSyncOutcome.AuthRequired }) {
+                val firstAuth = authNeeded.outcome as CloudSyncOutcome.AuthRequired
+                val combined = reports.joinToString("\n") { r ->
+                    val o = r.outcome as CloudSyncOutcome.AuthRequired
+                    "${r.provider.displayName}: ${o.message}"
+                }
+                return CloudSyncOutcome.AuthRequired(firstAuth.provider, combined)
+            }
             val details = reports.joinToString("\n") { r ->
                 val msg = when (val o = r.outcome) {
                     is CloudSyncOutcome.Failure -> o.message
                     is CloudSyncOutcome.ConfigurationError -> o.message
                     is CloudSyncOutcome.NetworkUnavailable -> o.message
+                    is CloudSyncOutcome.AuthRequired -> o.message
                     else -> "Ошибка синхронизации"
                 }
                 "${r.provider.displayName}: $msg"
@@ -175,11 +187,25 @@ class CloudSyncEngine(
             CloudProvider.GOOGLE_DRIVE -> googleClient
         }
 
+        // Proactively refresh near-expiry or expired OAuth tokens before calling the cloud API.
+        if (shouldProactivelyRefresh(activeConfig)) {
+            onProgress(CloudSyncProgress("Обновление авторизации (${activeConfig.provider.displayName})..."))
+            when (val r = attemptTokenRefresh(activeConfig, isCancelled)) {
+                is CloudTokenRefreshResult.Refreshed -> activeConfig = r.config
+                is CloudTokenRefreshResult.ReauthRequired ->
+                    return CloudSyncOutcome.AuthRequired(activeConfig.provider, r.message)
+                is CloudTokenRefreshResult.TransientFailure,
+                CloudTokenRefreshResult.Unavailable -> Unit // Fall through and let live API verify.
+            }
+        }
+
         onProgress(CloudSyncProgress("Получение списка книг (${activeConfig.provider.displayName})..."))
         val remoteFiles = try {
             listBooksWithRefresh(client, activeConfig, isCancelled) { updated -> activeConfig = updated }
         } catch (_: CloudCancelledException) {
             return CloudSyncOutcome.Cancelled(downloaded = 0, skipped = 0)
+        } catch (e: CloudReauthRequiredException) {
+            return CloudSyncOutcome.AuthRequired(activeConfig.provider, e.userMessage)
         } catch (e: CloudApiException) {
             return CloudSyncOutcome.Failure(e.userMessage)
         } catch (_: Exception) {
@@ -222,14 +248,39 @@ class CloudSyncEngine(
 
             try {
                 var writtenBytes = 0L
-                val ok = localTarget.writeFile(
-                    treeUri = activeConfig.localTreeUri,
-                    relativeDir = remote.relativeDir,
-                    fileName = remote.name,
-                    mimeType = remote.mimeType
-                ) { out ->
-                    writtenBytes = client.downloadBook(activeConfig, remote, out, isCancelled)
-                    writtenBytes
+                val ok = try {
+                    localTarget.writeFile(
+                        treeUri = activeConfig.localTreeUri,
+                        relativeDir = remote.relativeDir,
+                        fileName = remote.name,
+                        mimeType = remote.mimeType
+                    ) { out ->
+                        writtenBytes = client.downloadBook(activeConfig, remote, out, isCancelled)
+                        writtenBytes
+                    }
+                } catch (e: CloudApiException) {
+                    if (e.httpStatus == 401) {
+                        when (val refreshed = attemptTokenRefresh(activeConfig, isCancelled)) {
+                            is CloudTokenRefreshResult.Refreshed -> {
+                                activeConfig = refreshed.config
+                                localTarget.writeFile(
+                                    treeUri = activeConfig.localTreeUri,
+                                    relativeDir = remote.relativeDir,
+                                    fileName = remote.name,
+                                    mimeType = remote.mimeType
+                                ) { out ->
+                                    writtenBytes = client.downloadBook(activeConfig, remote, out, isCancelled)
+                                    writtenBytes
+                                }
+                            }
+                            is CloudTokenRefreshResult.ReauthRequired ->
+                                throw CloudReauthRequiredException(refreshed.message)
+                            is CloudTokenRefreshResult.TransientFailure,
+                            CloudTokenRefreshResult.Unavailable -> throw e
+                        }
+                    } else {
+                        throw e
+                    }
                 }
                 if (ok) {
                     downloaded += 1
@@ -243,6 +294,8 @@ class CloudSyncEngine(
                 }
             } catch (_: CloudCancelledException) {
                 return CloudSyncOutcome.Cancelled(downloaded = downloaded, skipped = skipped)
+            } catch (e: CloudReauthRequiredException) {
+                return CloudSyncOutcome.AuthRequired(activeConfig.provider, e.userMessage)
             } catch (_: Exception) {
                 failed += 1
             }
@@ -269,6 +322,30 @@ class CloudSyncEngine(
         )
     }
 
+    private fun shouldProactivelyRefresh(config: CloudSyncConfig): Boolean {
+        if (config.refreshToken.isBlank()) return false
+        if (config.tokenExpiresAtMillis <= 0L) return false
+        return clockMillis() >= config.tokenExpiresAtMillis - PROACTIVE_REFRESH_MARGIN_MS
+    }
+
+    private fun attemptTokenRefresh(
+        config: CloudSyncConfig,
+        isCancelled: () -> Boolean
+    ): CloudTokenRefreshResult {
+        if (refreshTokenDetailed != null) {
+            return refreshTokenDetailed.invoke(config, isCancelled)
+        }
+        if (config.refreshToken.isNotBlank() && refreshAccessToken != null) {
+            val updated = refreshAccessToken.invoke(config, isCancelled)
+            return if (updated != null) {
+                CloudTokenRefreshResult.Refreshed(updated)
+            } else {
+                CloudTokenRefreshResult.Unavailable
+            }
+        }
+        return CloudTokenRefreshResult.Unavailable
+    }
+
     private fun listBooksWithRefresh(
         client: CloudProviderClient,
         config: CloudSyncConfig,
@@ -278,13 +355,27 @@ class CloudSyncEngine(
         return try {
             client.listBooks(config, isCancelled)
         } catch (e: CloudApiException) {
-            if (e.httpStatus == 401 && config.refreshToken.isNotBlank() && refreshAccessToken != null) {
-                val refreshed = refreshAccessToken.invoke(config, isCancelled) ?: throw e
-                onConfigUpdated(refreshed)
-                client.listBooks(refreshed, isCancelled)
+            if (e.httpStatus == 401) {
+                when (val refreshed = attemptTokenRefresh(config, isCancelled)) {
+                    is CloudTokenRefreshResult.Refreshed -> {
+                        onConfigUpdated(refreshed.config)
+                        client.listBooks(refreshed.config, isCancelled)
+                    }
+                    is CloudTokenRefreshResult.ReauthRequired ->
+                        throw CloudReauthRequiredException(refreshed.message)
+                    is CloudTokenRefreshResult.TransientFailure ->
+                        throw CloudApiException(refreshed.message, httpStatus = 401)
+                    CloudTokenRefreshResult.Unavailable -> throw e
+                }
             } else {
                 throw e
             }
         }
+    }
+
+    private class CloudReauthRequiredException(val userMessage: String) : RuntimeException(userMessage)
+
+    companion object {
+        private const val PROACTIVE_REFRESH_MARGIN_MS = 60_000L
     }
 }

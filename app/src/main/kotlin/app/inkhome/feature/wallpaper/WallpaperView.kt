@@ -16,6 +16,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import app.inkhome.i18n.I18n
 
 /**
  * Connectable Android Views screen for IH-12 ("Заставки").
@@ -38,6 +39,14 @@ class WallpaperView(
     private val powerOffCard: SlotCardViews
     private val handoffText: TextView
     private val openSettingsButton: Button
+
+    // Dynamic wallpaper mode state (IH-26)
+    private var dynamicConfig: DynamicWallpaperConfig = DynamicWallpaperStore.load(context)
+    private val hasMeeOsWallpaper: Boolean = DynamicWallpaperEngine.hasMeeOsWallpaper(context)
+    private var sleepSyncBusy: Boolean = false
+    private var powerOffSyncBusy: Boolean = false
+    private var sleepSyncError: String? = null
+    private var powerOffSyncError: String? = null
 
     // Inline E-Ink catalog cover picker overlay (zero window animations).
     private val coverPickerScrim: FrameLayout
@@ -236,6 +245,7 @@ class WallpaperView(
     }
 
     private fun render(state: WallpaperUiState) {
+        dynamicConfig = DynamicWallpaperStore.load(context)
         renderSlot(sleepCard, state.sleep, controller.savedPreviewFor(WallpaperSlot.SLEEP))
         renderSlot(powerOffCard, state.powerOff, controller.savedPreviewFor(WallpaperSlot.POWER_OFF))
 
@@ -264,10 +274,86 @@ class WallpaperView(
         slotState: SlotUiState,
         savedPreview: WallpaperPreviewHandle?
     ) {
+        val isSleep = slotState.slot == WallpaperSlot.SLEEP
+        val isCustom = if (isSleep) {
+            dynamicConfig.sleepMode == SleepWallpaperMode.CUSTOM_IMAGE
+        } else {
+            dynamicConfig.powerOffMode == PowerOffWallpaperMode.CUSTOM_IMAGE
+        }
+        val isCover = if (isSleep) {
+            dynamicConfig.sleepMode == SleepWallpaperMode.CURRENT_BOOK_COVER
+        } else {
+            dynamicConfig.powerOffMode == PowerOffWallpaperMode.CURRENT_BOOK_COVER
+        }
+        val isPage = isSleep && dynamicConfig.sleepMode == SleepWallpaperMode.CURRENT_PAGE
+
+        stylePill(card.modeCustomButton, selected = isCustom, enabled = true)
+        stylePill(card.modeCoverButton, selected = isCover, enabled = true)
+        card.modePageButton?.let { stylePill(it, selected = isPage, enabled = true) }
+
+        val customVis = if (isCustom) VISIBLE else GONE
+        if (card.customBodyRow.visibility != customVis) card.customBodyRow.visibility = customVis
+        val dynamicVis = if (isCustom) GONE else VISIBLE
+        if (card.dynamicPanel.visibility != dynamicVis) card.dynamicPanel.visibility = dynamicVis
+
+        if (!isCustom) {
+            if (card.detailsText.visibility != GONE) card.detailsText.visibility = GONE
+            if (isPage) {
+                val status = if (hasMeeOsWallpaper) {
+                    I18n.tr("Прозрачный сон MEE OS активен", "MEE OS transparent sleep active")
+                } else {
+                    I18n.tr("Режим «Страница книги»", "Current page mode")
+                }
+                if (card.statusText.text != status) card.statusText.text = status
+                if (card.dynamicScaleRow.visibility != GONE) card.dynamicScaleRow.visibility = GONE
+                if (card.dynamicRefreshButton.visibility != GONE) card.dynamicRefreshButton.visibility = GONE
+                val hint = if (hasMeeOsWallpaper) {
+                    I18n.tr(
+                        "Во время сна на экране остаётся текущая открытая страница книги (Moon+ Reader, AlReaderX и др.). Настраивать файл в «Обоях» не требуется.",
+                        "Sleep keeps the currently open book page on screen (Moon+ Reader, AlReaderX, etc.). No image setup in system Wallpapers needed."
+                    )
+                } else {
+                    I18n.tr(
+                        "Прозрачный сон зависит от прошивки устройства. Откройте системный раздел «Обои» и включите прозрачный режим, если он поддерживается.",
+                        "Transparent sleep depends on device firmware. Open system Wallpapers and enable transparent standby if supported."
+                    )
+                }
+                if (card.dynamicInfoText.text != hint) card.dynamicInfoText.text = hint
+            } else {
+                val busy = if (isSleep) sleepSyncBusy else powerOffSyncBusy
+                val err = if (isSleep) sleepSyncError else powerOffSyncError
+                val lastTitle = if (isSleep) dynamicConfig.lastSleepBookTitle else dynamicConfig.lastPowerOffBookTitle
+                val scale = if (isSleep) dynamicConfig.sleepCoverScale else dynamicConfig.powerOffCoverScale
+                val fileName = DynamicWallpaperEngine.fileNameFor(slotState.slot)
+
+                val status = when {
+                    busy -> I18n.tr("Обновляю обложку книги…", "Updating book cover…")
+                    !err.isNullOrBlank() -> err
+                    lastTitle.isNotBlank() -> I18n.tr("Автообложка · «$lastTitle»", "Auto cover · \"$lastTitle\"")
+                    else -> I18n.tr("Автообложка активна · откройте книгу", "Auto cover active · open a book")
+                }
+                if (card.statusText.text != status) card.statusText.text = status
+                if (card.dynamicScaleRow.visibility != VISIBLE) card.dynamicScaleRow.visibility = VISIBLE
+                if (card.dynamicRefreshButton.visibility != VISIBLE) card.dynamicRefreshButton.visibility = VISIBLE
+                stylePill(card.dynamicFitButton, selected = scale == ScaleMode.FIT, enabled = !busy)
+                stylePill(card.dynamicCropButton, selected = scale == ScaleMode.CROP, enabled = !busy)
+                stylePill(card.dynamicRefreshButton, selected = false, enabled = !busy)
+
+                val hint = I18n.tr(
+                    "Файл: ${WallpaperStrings.DEFAULT_RELATIVE_FOLDER}/$fileName\n" +
+                        "Выберите этот файл один раз в системных «Обоях» — InkHome будет автоматически обновлять его при открытии каждой книги.",
+                    "File: ${WallpaperStrings.DEFAULT_RELATIVE_FOLDER}/$fileName\n" +
+                        "Select this file once in system Wallpapers — InkHome will automatically update it whenever you open a book."
+                )
+                if (card.dynamicInfoText.text != hint) card.dynamicInfoText.text = hint
+            }
+            return
+        }
+
         val statusLabel = when (slotState.phase) {
             SlotPhase.IDLE -> when {
                 slotState.saved == null -> WallpaperStrings.STATUS_EMPTY
-                savedPreview == null -> "Последняя копия · без предпросмотра"
+                savedPreview == null -> I18n.tr("Последняя копия · без предпросмотра", "Saved copy · no preview")
                 else -> WallpaperStrings.STATUS_SAVED
             }
             SlotPhase.PROCESSING -> WallpaperStrings.STATUS_PROCESSING
@@ -307,13 +393,74 @@ class WallpaperView(
         stylePill(card.cancelButton, selected = false, enabled = slotState.canCancel)
     }
 
+    private fun selectSleepMode(mode: SleepWallpaperMode) {
+        sleepSyncError = null
+        val next = DynamicWallpaperStore.load(context).copy(sleepMode = mode)
+        DynamicWallpaperStore.save(context, next)
+        dynamicConfig = next
+        DynamicWallpaperEngine.applyMeeOsStandbyMode(context, mode)
+        render(controller.state)
+        if (mode == SleepWallpaperMode.CURRENT_BOOK_COVER) {
+            triggerAutoCoverSync(WallpaperSlot.SLEEP, next.sleepCoverScale)
+        }
+    }
+
+    private fun selectPowerOffMode(mode: PowerOffWallpaperMode) {
+        powerOffSyncError = null
+        val next = DynamicWallpaperStore.load(context).copy(powerOffMode = mode)
+        DynamicWallpaperStore.save(context, next)
+        dynamicConfig = next
+        render(controller.state)
+        if (mode == PowerOffWallpaperMode.CURRENT_BOOK_COVER) {
+            triggerAutoCoverSync(WallpaperSlot.POWER_OFF, next.powerOffCoverScale)
+        }
+    }
+
+    private fun selectDynamicCoverScale(slot: WallpaperSlot, scale: ScaleMode) {
+        val current = DynamicWallpaperStore.load(context)
+        val next = when (slot) {
+            WallpaperSlot.SLEEP -> current.copy(sleepCoverScale = scale)
+            WallpaperSlot.POWER_OFF -> current.copy(powerOffCoverScale = scale)
+        }
+        DynamicWallpaperStore.save(context, next)
+        dynamicConfig = next
+        render(controller.state)
+        triggerAutoCoverSync(slot, scale)
+    }
+
+    private fun triggerAutoCoverSync(slot: WallpaperSlot, scale: ScaleMode) {
+        if (slot == WallpaperSlot.SLEEP) {
+            if (sleepSyncBusy) return
+            sleepSyncBusy = true
+            sleepSyncError = null
+        } else {
+            if (powerOffSyncBusy) return
+            powerOffSyncBusy = true
+            powerOffSyncError = null
+        }
+        render(controller.state)
+        DynamicWallpaperEngine.syncLatestBookCoverNow(context, slot, scale) { _, error ->
+            post {
+                if (slot == WallpaperSlot.SLEEP) {
+                    sleepSyncBusy = false
+                    sleepSyncError = error
+                } else {
+                    powerOffSyncBusy = false
+                    powerOffSyncError = error
+                }
+                render(controller.state)
+            }
+        }
+    }
+
     private fun buildSlotDetails(slotState: SlotUiState): String {
         val parts = mutableListOf<String>()
         val draft = slotState.draft
         if (draft != null) {
             parts.add(
                 "${draft.outputWidth} × ${draft.outputHeight}, " +
-                    "${formatSize(draft.outputBytesCount)}, режим «${draft.mode.label}»"
+                    "${formatSize(draft.outputBytesCount)}, " +
+                    I18n.tr("режим «${draft.mode.label}»", "mode \"${draft.mode.label}\"")
             )
         }
         val saved = slotState.saved
@@ -382,6 +529,86 @@ class WallpaperView(
             topMargin = context.wpDp(2)
             bottomMargin = context.wpDp(8)
         })
+
+        // Source mode selector row (IH-26)
+        val sourceModeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val compactLabelSp = if (slot == WallpaperSlot.SLEEP) 13f else 14f
+        val modeCustomButton = createPillButton(I18n.tr("Изображение", "Image")).apply {
+            textSize = compactLabelSp
+            setOnClickListener {
+                if (slot == WallpaperSlot.SLEEP) selectSleepMode(SleepWallpaperMode.CUSTOM_IMAGE)
+                else selectPowerOffMode(PowerOffWallpaperMode.CUSTOM_IMAGE)
+            }
+        }
+        val modeCoverButton = createPillButton(
+            if (slot == WallpaperSlot.SLEEP) I18n.tr("Обложка", "Cover")
+            else I18n.tr("Обложка книги", "Book cover")
+        ).apply {
+            textSize = compactLabelSp
+            setOnClickListener {
+                if (slot == WallpaperSlot.SLEEP) selectSleepMode(SleepWallpaperMode.CURRENT_BOOK_COVER)
+                else selectPowerOffMode(PowerOffWallpaperMode.CURRENT_BOOK_COVER)
+            }
+        }
+        sourceModeRow.addView(modeCustomButton, LinearLayout.LayoutParams(0, context.wpDp(48), 1f))
+        sourceModeRow.addView(modeCoverButton, LinearLayout.LayoutParams(0, context.wpDp(48), 1f).apply {
+            marginStart = context.wpDp(6)
+        })
+        val modePageButton = if (slot == WallpaperSlot.SLEEP) {
+            createPillButton(I18n.tr("Страница", "Page")).apply {
+                textSize = compactLabelSp
+                setOnClickListener { selectSleepMode(SleepWallpaperMode.CURRENT_PAGE) }
+            }.also {
+                sourceModeRow.addView(it, LinearLayout.LayoutParams(0, context.wpDp(48), 1f).apply {
+                    marginStart = context.wpDp(6)
+                })
+            }
+        } else null
+        root.addView(sourceModeRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.wpDp(10)
+        })
+
+        // Dynamic mode panel (Book cover / Current page)
+        val dynamicPanel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = GONE
+        }
+        val dynamicScaleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val dynamicFitButton = createPillButton(ScaleMode.FIT.label).apply {
+            setOnClickListener { selectDynamicCoverScale(slot, ScaleMode.FIT) }
+        }
+        val dynamicCropButton = createPillButton(ScaleMode.CROP.label).apply {
+            setOnClickListener { selectDynamicCoverScale(slot, ScaleMode.CROP) }
+        }
+        dynamicScaleRow.addView(dynamicFitButton, LinearLayout.LayoutParams(0, context.wpDp(48), 1f))
+        dynamicScaleRow.addView(dynamicCropButton, LinearLayout.LayoutParams(0, context.wpDp(48), 1f).apply {
+            marginStart = context.wpDp(8)
+        })
+        dynamicPanel.addView(dynamicScaleRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        val dynamicRefreshButton = createPillButton(I18n.tr("Обновить обложку сейчас", "Update cover now")).apply {
+            setOnClickListener {
+                val cfg = DynamicWallpaperStore.load(context)
+                val scale = if (slot == WallpaperSlot.SLEEP) cfg.sleepCoverScale else cfg.powerOffCoverScale
+                triggerAutoCoverSync(slot, scale)
+            }
+        }
+        dynamicPanel.addView(dynamicRefreshButton, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, context.wpDp(48)).apply {
+            topMargin = context.wpDp(6)
+        })
+
+        val dynamicInfoText = TextView(context).apply {
+            setTextColor(WallpaperColors.INK)
+            textSize = 14f
+        }
+        dynamicPanel.addView(dynamicInfoText, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.wpDp(8)
+        })
+        root.addView(dynamicPanel, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         // Content row: monochrome 1072:1448 preview box on the left, controls on the right
         val bodyRow = LinearLayout(context).apply {
@@ -470,6 +697,16 @@ class WallpaperView(
         return SlotCardViews(
             root = root,
             statusText = statusText,
+            modeCustomButton = modeCustomButton,
+            modeCoverButton = modeCoverButton,
+            modePageButton = modePageButton,
+            customBodyRow = bodyRow,
+            dynamicPanel = dynamicPanel,
+            dynamicScaleRow = dynamicScaleRow,
+            dynamicFitButton = dynamicFitButton,
+            dynamicCropButton = dynamicCropButton,
+            dynamicRefreshButton = dynamicRefreshButton,
+            dynamicInfoText = dynamicInfoText,
             previewBox = previewBox,
             detailsText = detailsText,
             fitButton = fitButton,
@@ -518,6 +755,16 @@ class WallpaperView(
     private data class SlotCardViews(
         val root: LinearLayout,
         val statusText: TextView,
+        val modeCustomButton: Button,
+        val modeCoverButton: Button,
+        val modePageButton: Button?,
+        val customBodyRow: LinearLayout,
+        val dynamicPanel: LinearLayout,
+        val dynamicScaleRow: LinearLayout,
+        val dynamicFitButton: Button,
+        val dynamicCropButton: Button,
+        val dynamicRefreshButton: Button,
+        val dynamicInfoText: TextView,
         val previewBox: WallpaperPreviewBox,
         val detailsText: TextView,
         val fitButton: Button,

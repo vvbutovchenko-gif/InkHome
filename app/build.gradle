@@ -43,8 +43,8 @@ android {
         minSdk = 28
         // targetSdk 28 enables direct 1-tap WifiManager.setWifiEnabled() on Android 11 (Meebook E6).
         targetSdk = 28
-        versionCode = 49
-        versionName = '1.1.0'
+        versionCode = 50
+        versionName = '1.2.0'
         buildConfigField 'String', 'YANDEX_CLIENT_ID', "\"${yandexClientIdProp.replace('\\', '\\\\').replace('"', '\\"')}\""
         buildConfigField 'String', 'YANDEX_CLIENT_SECRET', "\"${yandexClientSecretProp.replace('\\', '\\\\').replace('"', '\\"')}\""
         buildConfigField 'String', 'GOOGLE_CLIENT_ID', "\"${googleClientIdProp.replace('\\', '\\\\').replace('"', '\\"')}\""

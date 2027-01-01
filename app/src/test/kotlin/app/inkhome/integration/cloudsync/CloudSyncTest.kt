@@ -798,4 +798,121 @@ class CloudSyncTest {
         assertTrue(resPartial.providerReports[1].outcome is CloudSyncOutcome.Failure)
         assertEquals(listOf(listOf("content://tree/yandex")), refreshedBatches)
     }
+
+    @Test
+    fun t11_googleProactiveRefreshDownload401RetryAndInvalidGrantAuthRequired() {
+        // 1. invalid_grant parsing returns isInvalidGrant = true and actionable Google Testing hint
+        val invalidGrantHttp = FakeCloudHttpClient(
+            postHandler = { _, _ ->
+                CloudHttpResponse(
+                    400,
+                    """{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"""
+                )
+            }
+        )
+        val failRes = CloudOAuthFlow.refreshGoogleToken(
+            http = invalidGrantHttp,
+            clientId = "12345.apps.googleusercontent.com",
+            refreshToken = "1//expired_refresh",
+            clientSecret = "GOCSPX-secret"
+        ) as OAuthTokenResult.Failure
+        assertTrue(failRes.isInvalidGrant)
+        assertTrue(failRes.message.contains("invalid_grant"))
+        assertTrue(failRes.message.contains("Testing"))
+
+        // 2. Success parsing extracts expires_in
+        val okHttp = FakeCloudHttpClient(
+            postHandler = { _, _ ->
+                CloudHttpResponse(200, """{"access_token":"ya29.fresh","expires_in":3599}""")
+            }
+        )
+        val okRes = CloudOAuthFlow.refreshGoogleToken(
+            http = okHttp,
+            clientId = "12345.apps.googleusercontent.com",
+            refreshToken = "1//valid_refresh",
+            clientSecret = "GOCSPX-secret"
+        ) as OAuthTokenResult.Success
+        assertEquals("ya29.fresh", okRes.accessToken)
+        assertEquals(3599L, okRes.expiresInSeconds)
+
+        // 3. Proactive refresh before listBooks + mid-batch downloadBook 401 refresh retry
+        val target = InMemorySyncTarget()
+        var refreshCount = 0
+        var downloadAttempts = 0
+        val googleClient = object : CloudProviderClient {
+            override fun listBooks(config: CloudSyncConfig, isCancelled: () -> Boolean): List<CloudRemoteFile> {
+                assertEquals("tok_proactive", config.credential)
+                return listOf(CloudRemoteFile("id1", emptyList(), "novel.epub", 4L, "application/epub+zip"))
+            }
+
+            override fun downloadBook(
+                config: CloudSyncConfig,
+                file: CloudRemoteFile,
+                output: OutputStream,
+                isCancelled: () -> Boolean
+            ): Long {
+                downloadAttempts += 1
+                if (config.credential == "tok_proactive") {
+                    throw CloudApiException("Expired mid-download", 401)
+                }
+                assertEquals("tok_download_fresh", config.credential)
+                val bytes = "epub".toByteArray()
+                output.write(bytes)
+                return bytes.size.toLong()
+            }
+        }
+        val engine = CloudSyncEngine(
+            yandexClient = googleClient,
+            googleClient = googleClient,
+            localTarget = target,
+            isNetworkAvailable = { true },
+            refreshCatalog = { CatalogRefreshSummary(updated = true) },
+            refreshTokenDetailed = { cfg, _ ->
+                refreshCount += 1
+                val nextTok = if (refreshCount == 1) "tok_proactive" else "tok_download_fresh"
+                CloudTokenRefreshResult.Refreshed(
+                    cfg.copy(credential = nextTok, tokenExpiresAtMillis = 2_000_000L)
+                )
+            },
+            clockMillis = { 1_000_000L }
+        )
+
+        val done = engine.sync(
+            CloudSyncConfig(
+                provider = CloudProvider.GOOGLE_DRIVE,
+                remoteFolder = "root",
+                credential = "tok_old",
+                refreshToken = "1//valid_refresh",
+                localTreeUri = "content://tree/books",
+                tokenExpiresAtMillis = 1_030_000L // within 60s expiry margin -> triggers proactive refresh
+            )
+        ) as CloudSyncOutcome.Completed
+        assertEquals(1, done.downloaded)
+        assertEquals(0, done.failed)
+        assertEquals(2, refreshCount)
+        assertEquals(2, downloadAttempts)
+
+        // 4. ReauthRequired surfaces CloudSyncOutcome.AuthRequired cleanly (never silent 401)
+        val reauthEngine = CloudSyncEngine(
+            yandexClient = googleClient,
+            googleClient = googleClient,
+            localTarget = target,
+            isNetworkAvailable = { true },
+            refreshCatalog = { CatalogRefreshSummary(updated = false) },
+            refreshTokenDetailed = { _, _ -> CloudTokenRefreshResult.ReauthRequired("Session revoked (invalid_grant)") },
+            clockMillis = { 1_000_000L }
+        )
+        val authRes = reauthEngine.sync(
+            CloudSyncConfig(
+                provider = CloudProvider.GOOGLE_DRIVE,
+                remoteFolder = "root",
+                credential = "tok_old",
+                refreshToken = "1//revoked",
+                localTreeUri = "content://tree/books",
+                tokenExpiresAtMillis = 500_000L
+            )
+        ) as CloudSyncOutcome.AuthRequired
+        assertEquals(CloudProvider.GOOGLE_DRIVE, authRes.provider)
+        assertTrue(authRes.message.contains("invalid_grant"))
+    }
 }

@@ -1,5 +1,6 @@
 package app.inkhome.integration.cloudsync
 
+import app.inkhome.i18n.I18n
 import java.net.URI
 import java.net.URLDecoder
 import java.security.MessageDigest
@@ -23,10 +24,14 @@ sealed interface OAuthCallbackResult {
 sealed interface OAuthTokenResult {
     data class Success(
         val accessToken: String,
-        val refreshToken: String? = null
+        val refreshToken: String? = null,
+        val expiresInSeconds: Long? = null
     ) : OAuthTokenResult
 
-    data class Failure(val message: String) : OAuthTokenResult
+    data class Failure(
+        val message: String,
+        val isInvalidGrant: Boolean = false
+    ) : OAuthTokenResult
 }
 
 /**
@@ -376,7 +381,32 @@ object CloudOAuthFlow {
 
     private fun parseTokenResponse(resp: CloudHttpResponse, serviceName: String): OAuthTokenResult {
         if (resp.statusCode !in 200..299) {
-            return OAuthTokenResult.Failure("$serviceName отклонил обмен кода (HTTP ${resp.statusCode})")
+            val errObj = runCatching { CloudJson.parseObject(resp.body) }.getOrNull()
+            val errCode = errObj?.str("error")?.trim().orEmpty()
+            val errDesc = errObj?.str("error_description")?.trim().orEmpty()
+            if (errCode.equals("invalid_grant", ignoreCase = true)) {
+                val hint = if (serviceName == "Google") {
+                    I18n.tr(
+                        "Сессия Google Диска истекла или отозвана (invalid_grant). Войдите снова через браузер. " +
+                            "Если в Google Cloud Console статус OAuth — Testing, токен истекает каждые 7 дней (переведите в Production).",
+                        "Google Drive session expired or was revoked (invalid_grant). Please sign in again. " +
+                            "Note: Google Cloud OAuth apps in Testing mode expire refresh tokens every 7 days (publish to Production)."
+                    )
+                } else {
+                    I18n.tr(
+                        "Сессия $serviceName истекла или отозвана (invalid_grant). Войдите снова через браузер.",
+                        "$serviceName session expired or was revoked (invalid_grant). Please sign in again."
+                    )
+                }
+                return OAuthTokenResult.Failure(hint, isInvalidGrant = true)
+            }
+            val detail = listOf(errCode, errDesc).filter { it.isNotBlank() }.joinToString(": ")
+            val msg = if (detail.isNotEmpty()) {
+                "$serviceName: $detail (HTTP ${resp.statusCode})"
+            } else {
+                "$serviceName отклонил обмен кода (HTTP ${resp.statusCode})"
+            }
+            return OAuthTokenResult.Failure(msg, isInvalidGrant = false)
         }
         val obj = try {
             CloudJson.parseObject(resp.body)
@@ -388,7 +418,12 @@ object CloudOAuthFlow {
             return OAuthTokenResult.Failure("$serviceName не вернул токен доступа")
         }
         val refresh = obj.str("refresh_token")?.trim()?.takeIf { it.isNotEmpty() }
-        return OAuthTokenResult.Success(accessToken = access, refreshToken = refresh)
+        val expiresIn = obj.long("expires_in")?.takeIf { it > 0L }
+        return OAuthTokenResult.Success(
+            accessToken = access,
+            refreshToken = refresh,
+            expiresInSeconds = expiresIn
+        )
     }
 
     fun pkceS256(verifier: String): String {

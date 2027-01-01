@@ -11,6 +11,7 @@ import app.inkhome.integration.light.LightSession
 import app.inkhome.integration.light.LightWindow
 import app.inkhome.integration.refresh.RefreshSession
 import app.inkhome.integration.refresh.RefreshWindow
+import app.inkhome.feature.resume.BootBookResumeStore
 import app.inkhome.feature.resume.WakeActivity
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -48,6 +49,7 @@ open class MainActivity : WakeActivity() {
     }
     private val crashLogWindow by lazy { CrashLogWindow(this) }
     private var opening = false
+    private var bootResumeInFlight = false
     private var leftForOtherScreen = false
     private var suppressNextShadeStep = false
     private var lastShadeExpanded = false
@@ -226,6 +228,7 @@ open class MainActivity : WakeActivity() {
     }
 
     override fun onPause() {
+        bootResumeInFlight = false
         wifiToggle.stopObserving()
         syncWindow.pause()
         lightWindow.pause()
@@ -261,6 +264,39 @@ open class MainActivity : WakeActivity() {
         wifiToggle.startObserving { enabled ->
             desktop.view.bindWifi(enabled)
             panel.controller.refreshStatus()
+        }
+        maybeResumeBookAfterBoot()
+    }
+
+    private fun maybeResumeBookAfterBoot() {
+        if (bootResumeInFlight || opening) return
+        val resumeBookId = BootBookResumeStore.claimBootResume(this, homeEntry)
+        if (resumeBookId == null) {
+            BootBookResumeStore.clearIfSameBoot(this)
+            return
+        }
+        bootResumeInFlight = true
+        val appCtx = applicationContext
+        app.inkhome.data.catalog.LibraryIO.submit {
+            val entry = runCatching {
+                LocalCatalog.get(appCtx).rows().firstOrNull { it.book.id == resumeBookId }
+            }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (entry == null || entry.book.access != Access.READABLE) {
+                    bootResumeInFlight = false
+                    BootBookResumeStore.clearIfSameBoot(this)
+                    return@runOnUiThread
+                }
+                opening = true
+                openCatalogBook(entry) { reason ->
+                    opening = false
+                    if (reason != null) {
+                        bootResumeInFlight = false
+                        BootBookResumeStore.clearIfSameBoot(this)
+                    }
+                }
+            }
         }
     }
 

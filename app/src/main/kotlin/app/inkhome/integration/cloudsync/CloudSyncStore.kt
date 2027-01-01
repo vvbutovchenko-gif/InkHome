@@ -9,7 +9,13 @@ interface CloudSyncStore {
     fun loadForProvider(provider: CloudProvider, fallbackBase: CloudSyncConfig = load()): CloudSyncConfig =
         fallbackBase.copy(provider = provider)
     fun save(config: CloudSyncConfig)
-    fun saveProviderAuth(provider: CloudProvider, credential: String, refreshToken: String, clientId: String = "") {}
+    fun saveProviderAuth(
+        provider: CloudProvider,
+        credential: String,
+        refreshToken: String,
+        clientId: String = "",
+        tokenExpiresAtMillis: Long = 0L
+    ) {}
     fun clearProvider(provider: CloudProvider) {}
     fun clear()
 }
@@ -45,6 +51,13 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
         } else {
             true
         }
+        val tokenExpiresAt = if (prefs.contains("${pfx}token_expires_at")) {
+            prefs.getLong("${pfx}token_expires_at", 0L)
+        } else if (isStoredActive) {
+            prefs.getLong(KEY_TOKEN_EXPIRES_AT, 0L)
+        } else {
+            0L
+        }
         return CloudSyncConfig(
             provider = provider,
             enabled = enabled,
@@ -55,7 +68,8 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
             yandexClientId = prefs.getString(KEY_YANDEX_CLIENT_ID, "").orEmpty(),
             googleClientId = prefs.getString(KEY_GOOGLE_CLIENT_ID, "").orEmpty(),
             localTreeUri = localTreeUri,
-            localFolderLabel = localFolderLabel
+            localFolderLabel = localFolderLabel,
+            tokenExpiresAtMillis = tokenExpiresAt
         )
     }
 
@@ -69,8 +83,20 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
 
     override fun save(config: CloudSyncConfig) {
         val pfx = prefix(config.provider)
+        val existingCred = prefs.getString("${pfx}credential", "").orEmpty()
+        val existingRefresh = prefs.getString("${pfx}refresh_token", "").orEmpty()
+        val existingExpiresAt = prefs.getLong("${pfx}token_expires_at", 0L)
         val cleanedCred = CloudInputParser.cleanCredential(config.credential)
-        val cleanedRefresh = config.refreshToken.trim()
+        val cleanedRefresh = config.refreshToken.trim().ifEmpty {
+            if (cleanedCred.isNotEmpty() && cleanedCred == existingCred) existingRefresh else ""
+        }
+        val effectiveExpiresAt = if (config.tokenExpiresAtMillis > 0L) {
+            config.tokenExpiresAtMillis
+        } else if (cleanedCred.isNotEmpty() && cleanedCred == existingCred) {
+            existingExpiresAt
+        } else {
+            0L
+        }
         val cleanedRemote = config.remoteFolder.trim()
         val cleanedRemoteLabel = config.remoteFolderLabel.trim()
         val cleanedLocalUri = config.localTreeUri.trim()
@@ -81,6 +107,7 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
             .putString(KEY_REMOTE_FOLDER_LABEL, cleanedRemoteLabel)
             .putString(KEY_CREDENTIAL, cleanedCred)
             .putString(KEY_REFRESH_TOKEN, cleanedRefresh)
+            .putLong(KEY_TOKEN_EXPIRES_AT, effectiveExpiresAt)
             .putString(KEY_LOCAL_TREE_URI, cleanedLocalUri)
             .putString(KEY_LOCAL_FOLDER_LABEL, cleanedLocalLabel)
             .putBoolean("${pfx}enabled", config.enabled)
@@ -88,6 +115,7 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
             .putString("${pfx}remote_folder_label", cleanedRemoteLabel)
             .putString("${pfx}credential", cleanedCred)
             .putString("${pfx}refresh_token", cleanedRefresh)
+            .putLong("${pfx}token_expires_at", effectiveExpiresAt)
             .putString("${pfx}local_tree_uri", cleanedLocalUri)
             .putString("${pfx}local_folder_label", cleanedLocalLabel)
             .putString(KEY_YANDEX_CLIENT_ID, config.yandexClientId.trim())
@@ -99,18 +127,24 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
         provider: CloudProvider,
         credential: String,
         refreshToken: String,
-        clientId: String
+        clientId: String,
+        tokenExpiresAtMillis: Long
     ) {
         val pfx = prefix(provider)
+        val existingRefresh = prefs.getString("${pfx}refresh_token", "").orEmpty()
         val cleanedCred = CloudInputParser.cleanCredential(credential)
-        val cleanedRefresh = refreshToken.trim()
+        val cleanedRefresh = refreshToken.trim().ifEmpty {
+            if (cleanedCred.isNotEmpty() && provider == CloudProvider.GOOGLE_DRIVE) existingRefresh else ""
+        }
         val editor = prefs.edit()
             .putString("${pfx}credential", cleanedCred)
             .putString("${pfx}refresh_token", cleanedRefresh)
+            .putLong("${pfx}token_expires_at", tokenExpiresAtMillis)
         if (prefs.getString(KEY_PROVIDER, null) == provider.name) {
             editor
                 .putString(KEY_CREDENTIAL, cleanedCred)
                 .putString(KEY_REFRESH_TOKEN, cleanedRefresh)
+                .putLong(KEY_TOKEN_EXPIRES_AT, tokenExpiresAtMillis)
         }
         val cid = clientId.trim()
         if (cid.isNotEmpty()) {
@@ -130,6 +164,7 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
             .remove("${pfx}remote_folder_label")
             .remove("${pfx}credential")
             .remove("${pfx}refresh_token")
+            .remove("${pfx}token_expires_at")
             .remove("${pfx}local_tree_uri")
             .remove("${pfx}local_folder_label")
         if (prefs.getString(KEY_PROVIDER, null) == provider.name) {
@@ -144,6 +179,7 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
                 .remove(KEY_REMOTE_FOLDER_LABEL)
                 .remove(KEY_CREDENTIAL)
                 .remove(KEY_REFRESH_TOKEN)
+                .remove(KEY_TOKEN_EXPIRES_AT)
                 .remove(KEY_LOCAL_TREE_URI)
                 .remove(KEY_LOCAL_FOLDER_LABEL)
         }
@@ -166,6 +202,7 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
         private const val KEY_REMOTE_FOLDER_LABEL = "remote_folder_label"
         private const val KEY_CREDENTIAL = "credential"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
+        private const val KEY_TOKEN_EXPIRES_AT = "token_expires_at"
         private const val KEY_YANDEX_CLIENT_ID = "yandex_client_id"
         private const val KEY_GOOGLE_CLIENT_ID = "google_client_id"
         private const val KEY_LOCAL_TREE_URI = "local_tree_uri"

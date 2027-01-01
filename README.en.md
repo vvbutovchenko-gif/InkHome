@@ -28,17 +28,19 @@ Zero animations, zero background services, zero telemetry, and no bloated stock 
 
 ## Key Features
 
-- **Recent Books Shelf:** Three clean E-Ink layouts (*1 Large + 2*, *Single Book*, *3 in a Row*), sharp covers, and direct opening in your preferred reader app (`AlReaderX`, `KOReader`, stock `MEE OS` reader, etc.) supporting `.epub`, `.fb2`, `.fb2.zip`, `.pdf`, `.djvu`, `.mobi`, and `.txt`.
+- **Recent Books Shelf:** Three clean E-Ink layouts (*1 Large + 2*, *Single Book*, *3 in a Row*), sharp covers, and direct opening in your preferred reader app (`Moon+ Reader`, `AlReaderX`, `KOReader`, stock `MEE OS` reader, etc.) supporting `.epub`, `.fb2`, `.fb2.zip`, `.pdf`, `.djvu`, `.mobi`, and `.txt`.
 - **Local Library (SAF):** Attach one or more book folders with zero broad storage permissions; search, sort, and use the per-book **`⋮`** menu (*Open*, *Book info*, safe SAF *Delete file* with confirmation).
 - **Built-in Cloud Sync (Yandex Disk + Google Drive):**
   - Browser-based OAuth 2.0 + PKCE (`S256`) sign-in, plus public Yandex Disk link sync without login.
   - **One-tap dual-cloud sync** supporting either a shared or separate local folders on your reader.
+  - Automatic OAuth token refresh (proactive expiry check + `HTTP 401` retry on both listing and file download) with 1-tap re-authentication when a session is revoked.
   - No third-party sync apps required and `0` background services.
 - **E-Ink Display & Wi-Fi Controls:**
   - Direct **1-tap Wi-Fi toggle** right on the Home screen (long-press opens Wi-Fi networks).
   - Frontlight slider synchronized live with the system shade.
   - Instant hardware E-Ink full refresh (`↻`) and MEE OS system refresh frequency integration.
-- **Two Independent Wallpapers:** Prepare crisp monochrome PNGs for Sleep and Power-Off screens (*Fit* / *Crop*, from book covers or your own images) matched to your reader's native portrait resolution without modifying originals.
+- **Dynamic Sleep & Power-Off Wallpapers:** Independent modes for **Sleep** (*Custom Image* / *Current Book Cover* / *Current Page* via MEE OS transparent standby) and **Power-Off** (*Custom Image* / *Current Book Cover*), preparing crisp monochrome PNGs matched to your reader's native portrait resolution without modifying originals.
+- **Cold-Boot Reading Resume:** Optional one-shot auto-resume of the last actively read book after a full power-off and power-on (`BOOT_COUNT` guarded, zero boot loops, toggleable in *Power & buttons*).
 - **Multi-Reader Device Profiles:** Native integration for **Meebook E6 (MEE OS)** plus graceful Android profiles for **Meebook/Boyue**, **Onyx BOOX**, **Bigme**, **PocketBook Android**, and generic Android E-Ink devices.
 - **Opt-In Crash Diagnostics:** Strictly disabled by default; when enabled, stores a single secret-sanitized crash report locally for manual email/share export.
 - **Bilingual Interface (RU / EN):** Follows system language (Russian → Russian; English or any other system language → English fallback) with an explicit **System / Русский / English** selector in Settings.

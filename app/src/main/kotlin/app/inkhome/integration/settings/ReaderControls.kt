@@ -3,6 +3,7 @@ package app.inkhome.integration.settings
 import android.app.Activity
 import android.app.AlertDialog
 import app.inkhome.contracts.Section
+import app.inkhome.feature.resume.BootBookResumeStore
 import app.inkhome.i18n.I18n
 
 /** Activity-scoped settings. No global input listeners or power management. */
@@ -25,8 +26,15 @@ internal class ReaderControls(
     }
 
     fun hardware() {
+        val resumeOn = BootBookResumeStore.isEnabled(host)
+        val resumeLabel = if (resumeOn) {
+            I18n.tr("Возврат в книгу после включения: вкл.", "Resume book after power-on: on")
+        } else {
+            I18n.tr("Возврат в книгу после включения: выкл.", "Resume book after power-on: off")
+        }
         val sections = listOf(Section.POWER, Section.KEYS, Section.GESTURES, Section.SYSTEM)
         val titles = arrayOf(
+            resumeLabel,
             I18n.tr("Сон и автовыключение", "Sleep & auto power-off"),
             I18n.tr("Кнопки ридера", "Hardware keys"),
             I18n.tr("Жесты системы", "System gestures"),
@@ -34,11 +42,17 @@ internal class ReaderControls(
         )
         show(AlertDialog.Builder(host).setTitle(I18n.tr("Настройки ридера", "Device settings"))
             .setItems(titles) { _, i ->
-                if (sections[i] == Section.POWER) {
+                if (i == 0) {
+                    BootBookResumeStore.setEnabled(host, !resumeOn)
+                    hardware()
+                    return@setItems
+                }
+                val sec = sections[i - 1]
+                if (sec == Section.POWER) {
                     val p = settings.adapter.observePowerPolicy()
                     settings.trace("timeoutMs=${p.screenOffTimeoutMs} shutdownRaw=${p.shutdownTimeoutRaw}")
                 }
-                open(sections[i])
+                open(sec)
             }.setNegativeButton(I18n.tr("Закрыть", "Close"), null))
     }
 

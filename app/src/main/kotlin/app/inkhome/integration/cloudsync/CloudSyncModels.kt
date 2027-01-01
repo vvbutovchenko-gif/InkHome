@@ -24,7 +24,8 @@ data class CloudSyncConfig(
     val yandexClientId: String = "",
     val googleClientId: String = "",
     val localTreeUri: String = "",
-    val localFolderLabel: String = ""
+    val localFolderLabel: String = "",
+    val tokenExpiresAtMillis: Long = 0L
 ) {
     val isConfigured: Boolean
         get() = remoteFolder.isNotBlank() && localTreeUri.isNotBlank() &&
@@ -96,7 +97,15 @@ sealed interface CloudSyncOutcome {
 
     data class NetworkUnavailable(val message: String) : CloudSyncOutcome
     data class ConfigurationError(val message: String) : CloudSyncOutcome
+    data class AuthRequired(val provider: CloudProvider, val message: String) : CloudSyncOutcome
     data class Failure(val message: String) : CloudSyncOutcome
+}
+
+sealed interface CloudTokenRefreshResult {
+    data class Refreshed(val config: CloudSyncConfig) : CloudTokenRefreshResult
+    data class ReauthRequired(val message: String) : CloudTokenRefreshResult
+    data class TransientFailure(val message: String) : CloudTokenRefreshResult
+    data object Unavailable : CloudTokenRefreshResult
 }
 
 class CloudApiException(

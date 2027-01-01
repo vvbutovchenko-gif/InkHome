@@ -1,6 +1,7 @@
 package app.inkhome.feature.library
 
 import app.inkhome.integration.refresh.RefreshWindow
+import app.inkhome.feature.resume.BootBookResumeStore
 import app.inkhome.feature.resume.WakeActivity
 import android.app.AlertDialog
 import android.content.Intent
@@ -31,6 +32,7 @@ import app.inkhome.data.catalog.*
 import app.inkhome.feature.home.Glyph
 import app.inkhome.feature.home.HomeGlyph
 import app.inkhome.feature.reader.AndroidBookOpener
+import app.inkhome.feature.wallpaper.DynamicWallpaperEngine
 import app.inkhome.i18n.I18n
 import kotlin.math.roundToInt
 
@@ -44,7 +46,11 @@ internal fun WakeActivity.openCatalogBook(entry: Entry, after: (String?) -> Unit
             if (result is OpenResult.Failure) result.reason
             else {
                 // The user can dismiss a chooser without sending the book to a reader.
-                if (!opener.chooserShown) catalog.record(entry.book.id, result)
+                if (!opener.chooserShown) {
+                    catalog.record(entry.book.id, result)
+                    BootBookResumeStore.markBookOpened(this, entry.book.id)
+                    DynamicWallpaperEngine.onBookOpened(this, entry)
+                }
                 null
             }
         } catch (_: Exception) { I18n.tr("Не удалось открыть книгу или обновить историю", "Failed to open book or update history") }
@@ -282,6 +288,7 @@ class LibraryActivity : WakeActivity() {
     override fun onResume() {
         super.onResume()
         if (isFinishing) return
+        BootBookResumeStore.clearIfSameBoot(this)
         refreshWindow.resume()
         if (!scanning) load()
     }

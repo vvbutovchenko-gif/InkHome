@@ -266,6 +266,7 @@ internal class CloudSyncWindow(
                                     }
                                 }
                                 is CloudSyncOutcome.Failure -> append(I18n.tr("ошибка (${sub.message})", "error (${sub.message})"))
+                                is CloudSyncOutcome.AuthRequired -> append(I18n.tr("требуется повторный вход (${sub.message})", "sign-in required (${sub.message})"))
                                 is CloudSyncOutcome.ConfigurationError -> append(sub.message)
                                 is CloudSyncOutcome.NetworkUnavailable -> append(I18n.tr("нет сети", "offline"))
                                 is CloudSyncOutcome.Cancelled -> append(I18n.tr("отменено", "cancelled"))
@@ -281,11 +282,27 @@ internal class CloudSyncWindow(
                     if (outcome.catalogUpdated) append(I18n.tr("\nБиблиотека обновлена.", "\nLibrary updated."))
                     outcome.catalogMessage?.let { append("\n$it") }
                 }
+                val reauthReport = outcome.providerReports.firstOrNull { it.outcome is CloudSyncOutcome.AuthRequired }
+                val dlgBuilder = AlertDialog.Builder(host)
+                    .setTitle(I18n.tr("Синхронизация завершена", "Sync complete"))
+                    .setMessage(msg)
+                    .setPositiveButton(I18n.tr("Готово", "Done"), null)
+                if (reauthReport != null) {
+                    dlgBuilder.setNeutralButton(I18n.tr("Войти в ${reauthReport.provider.displayName}", "Sign in to ${reauthReport.provider.displayName}")) { _, _ ->
+                        startQuickReauth(reauthReport.provider)
+                    }
+                }
+                show(dlgBuilder)
+            }
+            is CloudSyncOutcome.AuthRequired -> {
                 show(
                     AlertDialog.Builder(host)
-                        .setTitle(I18n.tr("Синхронизация завершена", "Sync complete"))
-                        .setMessage(msg)
-                        .setPositiveButton(I18n.tr("Готово", "Done"), null)
+                        .setTitle(I18n.tr("Требуется повторный вход · ${outcome.provider.displayName}", "Sign-in required · ${outcome.provider.displayName}"))
+                        .setMessage(outcome.message)
+                        .setPositiveButton(I18n.tr("Войти снова", "Sign in again")) { _, _ ->
+                            startQuickReauth(outcome.provider)
+                        }
+                        .setNegativeButton(I18n.tr("Закрыть", "Close"), null)
                 )
             }
             is CloudSyncOutcome.Cancelled -> {
@@ -320,6 +337,23 @@ internal class CloudSyncWindow(
                         .setPositiveButton(I18n.tr("Повторить", "Retry")) { _, _ -> runCloudSync(onlyProvider) }
                         .setNegativeButton(I18n.tr("Закрыть", "Close"), null)
                 )
+            }
+        }
+    }
+
+    private fun startQuickReauth(provider: CloudProvider) {
+        val current = cloud.loadProviderConfig(provider)
+        if (provider == CloudProvider.YANDEX_DISK) {
+            val cid = cloud.builtInClientId(CloudProvider.YANDEX_DISK)
+                .ifBlank { current.yandexClientId.trim() }
+            openYandexCodeSignIn(current, cid)
+        } else {
+            val cid = cloud.builtInClientId(CloudProvider.GOOGLE_DRIVE)
+                .ifBlank { current.googleClientId.trim() }
+            if (cid.isNotEmpty()) {
+                launchBrowserOAuth(provider, cid, current)
+            } else {
+                promptClientIdAndLaunchBrowser(current)
             }
         }
     }

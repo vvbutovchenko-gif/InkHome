@@ -52,8 +52,11 @@ internal class CloudSyncSession private constructor(context: Context) {
         localTarget = SafLocalSyncTarget(appContext),
         isNetworkAvailable = ::isNetworkConnected,
         refreshCatalog = { uri -> attachAndRefreshCatalogs(listOf(uri)) },
-        refreshAccessToken = ::refreshCloudAccessToken,
-        refreshCatalogs = ::attachAndRefreshCatalogs
+        refreshAccessToken = { cfg, cancel ->
+            (refreshCloudAccessTokenDetailed(cfg, cancel) as? CloudTokenRefreshResult.Refreshed)?.config
+        },
+        refreshCatalogs = ::attachAndRefreshCatalogs,
+        refreshTokenDetailed = ::refreshCloudAccessTokenDetailed
     )
 
     private val authLock = Any()
@@ -186,18 +189,21 @@ internal class CloudSyncSession private constructor(context: Context) {
                         pendingAuthDraft = null
                     }
                     val nextRefresh = exchanged.refreshToken ?: draft.refreshToken
+                    val expiresAt = computeExpiresAtMillis(exchanged.expiresInSeconds)
                     store.saveProviderAuth(
                         provider = CloudProvider.YANDEX_DISK,
                         credential = exchanged.accessToken,
                         refreshToken = nextRefresh,
-                        clientId = if (builtInClientId(CloudProvider.YANDEX_DISK).isEmpty()) pending.clientId else ""
+                        clientId = if (builtInClientId(CloudProvider.YANDEX_DISK).isEmpty()) pending.clientId else "",
+                        tokenExpiresAtMillis = expiresAt
                     )
                     trace("oauth_code_exchanged provider=YANDEX_DISK hasRefresh=${exchanged.refreshToken != null}")
                     OAuthDelivery.Completed(
                         draft.copy(
                             provider = CloudProvider.YANDEX_DISK,
                             credential = exchanged.accessToken,
-                            refreshToken = nextRefresh
+                            refreshToken = nextRefresh,
+                            tokenExpiresAtMillis = expiresAt
                         )
                     )
                 }
@@ -304,18 +310,21 @@ internal class CloudSyncSession private constructor(context: Context) {
                     val delivery = when (exchanged) {
                         is OAuthTokenResult.Success -> {
                             val nextRefresh = exchanged.refreshToken ?: draft.refreshToken
+                            val expiresAt = computeExpiresAtMillis(exchanged.expiresInSeconds)
                             store.saveProviderAuth(
                                 provider = CloudProvider.GOOGLE_DRIVE,
                                 credential = exchanged.accessToken,
                                 refreshToken = nextRefresh,
-                                clientId = if (builtInClientId(CloudProvider.GOOGLE_DRIVE).isEmpty()) p.clientId else ""
+                                clientId = if (builtInClientId(CloudProvider.GOOGLE_DRIVE).isEmpty()) p.clientId else "",
+                                tokenExpiresAtMillis = expiresAt
                             )
                             trace("oauth_code_exchanged provider=GOOGLE_DRIVE hasRefresh=${exchanged.refreshToken != null}")
                             OAuthDelivery.Completed(
                                 draft.copy(
                                     provider = CloudProvider.GOOGLE_DRIVE,
                                     credential = exchanged.accessToken,
-                                    refreshToken = nextRefresh
+                                    refreshToken = nextRefresh,
+                                    tokenExpiresAtMillis = expiresAt
                                 )
                             )
                         }
@@ -364,13 +373,30 @@ internal class CloudSyncSession private constructor(context: Context) {
             }
             var active = config
             val result = try {
+                if (active.refreshToken.isNotBlank() &&
+                    active.tokenExpiresAtMillis > 0L &&
+                    System.currentTimeMillis() >= active.tokenExpiresAtMillis - 60_000L
+                ) {
+                    when (val pre = refreshCloudAccessTokenDetailed(active) { false }) {
+                        is CloudTokenRefreshResult.Refreshed -> active = pre.config
+                        is CloudTokenRefreshResult.ReauthRequired -> throw CloudApiException(pre.message, 401)
+                        is CloudTokenRefreshResult.TransientFailure,
+                        CloudTokenRefreshResult.Unavailable -> Unit
+                    }
+                }
                 val folders = try {
                     client.listSubfolders(active, parentId)
                 } catch (e: CloudApiException) {
-                    if (e.httpStatus == 401 && active.refreshToken.isNotBlank()) {
-                        val refreshed = refreshCloudAccessToken(active) { false } ?: throw e
-                        active = refreshed
-                        client.listSubfolders(active, parentId)
+                    if (e.httpStatus == 401) {
+                        when (val refreshed = refreshCloudAccessTokenDetailed(active) { false }) {
+                            is CloudTokenRefreshResult.Refreshed -> {
+                                active = refreshed.config
+                                client.listSubfolders(active, parentId)
+                            }
+                            is CloudTokenRefreshResult.ReauthRequired -> throw CloudApiException(refreshed.message, 401)
+                            is CloudTokenRefreshResult.TransientFailure -> throw CloudApiException(refreshed.message, 401)
+                            CloudTokenRefreshResult.Unavailable -> throw e
+                        }
                     } else {
                         throw e
                     }
@@ -448,14 +474,43 @@ internal class CloudSyncSession private constructor(context: Context) {
         return true
     }
 
-    private fun refreshCloudAccessToken(
+    private fun computeExpiresAtMillis(expiresInSeconds: Long?): Long =
+        if (expiresInSeconds != null && expiresInSeconds > 0L) {
+            System.currentTimeMillis() + expiresInSeconds * 1000L
+        } else {
+            0L
+        }
+
+    private fun refreshCloudAccessTokenDetailed(
         config: CloudSyncConfig,
         isCancelled: () -> Boolean
-    ): CloudSyncConfig? {
-        val refresh = config.refreshToken.trim()
-        if (refresh.isEmpty()) return null
-        val clientId = builtInClientId(config.provider).ifBlank { config.clientIdFor(config.provider).trim() }
-        if (clientId.isEmpty()) return null
+    ): CloudTokenRefreshResult {
+        val stored = store.load(config.provider)
+        val refresh = config.refreshToken.trim().ifEmpty { stored.refreshToken.trim() }
+        if (refresh.isEmpty()) {
+            if (config.provider == CloudProvider.GOOGLE_DRIVE &&
+                !CloudInputParser.isGoogleApiKey(config.credential)
+            ) {
+                return CloudTokenRefreshResult.ReauthRequired(
+                    app.inkhome.i18n.I18n.tr(
+                        "Токен Google Диска истёк, а refresh-токен отсутствует. Войдите снова через браузер.",
+                        "Google Drive access token expired and no refresh token is saved. Please sign in again."
+                    )
+                )
+            }
+            return CloudTokenRefreshResult.Unavailable
+        }
+        val clientId = builtInClientId(config.provider)
+            .ifBlank { config.clientIdFor(config.provider).trim() }
+            .ifBlank { stored.clientIdFor(config.provider).trim() }
+        if (clientId.isEmpty()) {
+            return CloudTokenRefreshResult.ReauthRequired(
+                app.inkhome.i18n.I18n.tr(
+                    "Не задан OAuth Client ID для обновления токена ${config.provider.displayName}. Войдите снова в настройках синхронизации.",
+                    "Missing OAuth Client ID to refresh ${config.provider.displayName} token. Sign in again in Sync settings."
+                )
+            )
+        }
         val res = when (config.provider) {
             CloudProvider.YANDEX_DISK -> CloudOAuthFlow.refreshYandexToken(
                 http = httpClient,
@@ -472,21 +527,35 @@ internal class CloudSyncSession private constructor(context: Context) {
                 isCancelled = isCancelled
             )
         }
-        if (res !is OAuthTokenResult.Success) return null
-        val updated = config.copy(
-            credential = res.accessToken,
-            refreshToken = res.refreshToken ?: config.refreshToken
-        )
-        store.saveProviderAuth(
-            provider = config.provider,
-            credential = updated.credential,
-            refreshToken = updated.refreshToken
-        )
-        if (store.load().provider == config.provider) {
-            store.save(updated)
+        return when (res) {
+            is OAuthTokenResult.Success -> {
+                val expiresAt = computeExpiresAtMillis(res.expiresInSeconds)
+                val updated = config.copy(
+                    credential = res.accessToken,
+                    refreshToken = res.refreshToken ?: refresh,
+                    tokenExpiresAtMillis = expiresAt
+                )
+                store.saveProviderAuth(
+                    provider = config.provider,
+                    credential = updated.credential,
+                    refreshToken = updated.refreshToken,
+                    tokenExpiresAtMillis = expiresAt
+                )
+                if (store.load().provider == config.provider) {
+                    store.save(updated)
+                }
+                trace("oauth_refreshed provider=${config.provider.name}")
+                CloudTokenRefreshResult.Refreshed(updated)
+            }
+            is OAuthTokenResult.Failure -> {
+                trace("oauth_refresh_failed provider=${config.provider.name} invalidGrant=${res.isInvalidGrant}")
+                if (res.isInvalidGrant) {
+                    CloudTokenRefreshResult.ReauthRequired(res.message)
+                } else {
+                    CloudTokenRefreshResult.TransientFailure(res.message)
+                }
+            }
         }
-        trace("oauth_refreshed provider=${config.provider.name}")
-        return updated
     }
 
     private fun attachAndRefreshCatalogs(treeUris: List<String>): CatalogRefreshSummary {
