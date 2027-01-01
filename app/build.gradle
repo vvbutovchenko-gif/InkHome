@@ -24,6 +24,10 @@ def googleAndroidClientIdProp = (providers.gradleProperty('inkhome.googleAndroid
     ?: localProps.getProperty('inkhome.googleAndroidClientId')
     ?: localProps.getProperty('GoogleAndroidClientID')
     ?: '').trim()
+def googleDriveApiKeyProp = (providers.gradleProperty('inkhome.googleDriveApiKey').orNull
+    ?: localProps.getProperty('inkhome.googleDriveApiKey')
+    ?: localProps.getProperty('GoogleDriveApiKey')
+    ?: '').trim()
 def googleClientIdProp = publicRelease ? '' : (providers.gradleProperty('inkhome.googleClientId').orNull
     ?: localProps.getProperty('inkhome.googleClientId')
     ?: localProps.getProperty('GoogleClientID')
@@ -51,11 +55,12 @@ android {
         minSdk = 28
         // targetSdk 28 enables direct 1-tap WifiManager.setWifiEnabled() on Android 11 (Meebook E6).
         targetSdk = 28
-        versionCode = 55
-        versionName = '1.4.0'
+        versionCode = 56
+        versionName = '1.4.1'
         buildConfigField 'String', 'YANDEX_CLIENT_ID', "\"${yandexClientIdProp.replace('\\', '\\\\').replace('"', '\\"')}\""
         buildConfigField 'String', 'YANDEX_CLIENT_SECRET', "\"${yandexClientSecretProp.replace('\\', '\\\\').replace('"', '\\"')}\""
         buildConfigField 'String', 'GOOGLE_ANDROID_CLIENT_ID', "\"${googleAndroidClientIdProp.replace('\\', '\\\\').replace('"', '\\"')}\""
+        buildConfigField 'String', 'GOOGLE_DRIVE_API_KEY', "\"${googleDriveApiKeyProp.replace('\\', '\\\\').replace('"', '\\"')}\""
         buildConfigField 'String', 'GOOGLE_CLIENT_ID', "\"${googleClientIdProp.replace('\\', '\\\\').replace('"', '\\"')}\""
         buildConfigField 'String', 'GOOGLE_CLIENT_SECRET', "\"${googleClientSecretProp.replace('\\', '\\\\').replace('"', '\\"')}\""
         buildConfigField 'String', 'SUPPORT_EMAIL', "\"${supportEmailProp.replace('\\', '\\\\').replace('"', '\\"')}\""

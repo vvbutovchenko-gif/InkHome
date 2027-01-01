@@ -12,7 +12,10 @@ import java.io.OutputStream
  * Never uploads, modifies, or deletes anything in Google Drive.
  */
 class GoogleDriveClient(
-    private val http: CloudHttpClient
+    private val http: CloudHttpClient,
+    private val builtInPublicApiKey: String = "",
+    private val androidPackageName: String = "",
+    private val androidCertSha1Hex: String = ""
 ) : CloudProviderClient {
 
     override fun listBooks(
@@ -21,7 +24,7 @@ class GoogleDriveClient(
     ): List<CloudRemoteFile> {
         val rootFolderId = CloudInputParser.extractGoogleDriveFolderId(config.remoteFolder)
             ?: throw CloudApiException("Некорректная ссылка или ID папки Google Диска")
-        val auth = resolveAuth(config.credential)
+        val auth = resolveAuth(config.credential, config.remoteFolder)
 
         val out = ArrayList<CloudRemoteFile>()
         val queue = ArrayDeque<FolderTask>()
@@ -56,7 +59,7 @@ class GoogleDriveClient(
                     }
                 }
                 val resp = http.getText(url, auth.headers, isCancelled)
-                checkStatus(resp)
+                checkStatus(resp, auth.usingBuiltInPublicKey)
 
                 val rootObj = parseJsonObject(resp.body)
                 val files = rootObj.arr("files")?.items.orEmpty()
@@ -106,7 +109,7 @@ class GoogleDriveClient(
         parentId: String,
         isCancelled: () -> Boolean
     ): List<CloudFolderEntry> {
-        val auth = resolveAuth(config.credential)
+        val auth = resolveAuth(config.credential, config.remoteFolder)
         val cleanParent = parentId.trim().ifEmpty { "root" }
         val folders = ArrayList<CloudFolderEntry>()
         var pageToken: String? = null
@@ -127,7 +130,7 @@ class GoogleDriveClient(
                 }
             }
             val resp = http.getText(url, auth.headers, isCancelled)
-            checkStatus(resp)
+            checkStatus(resp, auth.usingBuiltInPublicKey)
             val rootObj = parseJsonObject(resp.body)
             val files = rootObj.arr("files")?.items.orEmpty()
             for (entry in files) {
@@ -149,7 +152,7 @@ class GoogleDriveClient(
         isCancelled: () -> Boolean
     ): Long {
         if (isCancelled()) throw CloudCancelledException()
-        val auth = resolveAuth(config.credential)
+        val auth = resolveAuth(config.credential, config.remoteFolder)
         val url = buildString {
             append(BASE_URL)
             append("/files/")
@@ -163,25 +166,34 @@ class GoogleDriveClient(
         return http.downloadTo(url, auth.headers, output, isCancelled)
     }
 
-    private fun resolveAuth(rawCredential: String): DriveAuth {
+    private fun resolveAuth(rawCredential: String, remoteFolder: String): DriveAuth {
         val cred = CloudInputParser.cleanCredential(rawCredential)
         if (cred.isEmpty()) {
-            throw CloudApiException("Для Google Диска укажите API-ключ или OAuth-токен")
+            val pubKey = builtInPublicApiKey.trim()
+            if (pubKey.isNotEmpty() && CloudInputParser.isGoogleDrivePublicLink(remoteFolder)) {
+                val headers = LinkedHashMap<String, String>()
+                if (androidPackageName.isNotBlank()) headers["X-Android-Package"] = androidPackageName.trim()
+                if (androidCertSha1Hex.isNotBlank()) headers["X-Android-Cert"] = androidCertSha1Hex.trim().lowercase()
+                return DriveAuth(apiKeyQuery = urlEncodeUtf8(pubKey), headers = headers, usingBuiltInPublicKey = true)
+            }
+            throw CloudApiException("Для Google Диска войдите через браузер или укажите публичную ссылку на папку")
         }
         return if (CloudInputParser.isGoogleApiKey(cred)) {
-            DriveAuth(apiKeyQuery = urlEncodeUtf8(cred), headers = emptyMap())
+            DriveAuth(apiKeyQuery = urlEncodeUtf8(cred), headers = emptyMap(), usingBuiltInPublicKey = false)
         } else {
-            DriveAuth(apiKeyQuery = null, headers = mapOf("Authorization" to "Bearer $cred"))
+            DriveAuth(apiKeyQuery = null, headers = mapOf("Authorization" to "Bearer $cred"), usingBuiltInPublicKey = false)
         }
     }
 
-    private fun checkStatus(resp: CloudHttpResponse) {
+    private fun checkStatus(resp: CloudHttpResponse, usingPublicKey: Boolean) {
         if (resp.statusCode in 200..299) return
-        val msg = when (resp.statusCode) {
-            401 -> "Google Диск отклонил токен доступа (HTTP 401)"
-            403 -> "Нет доступа к папке Google Диска или неверный API-ключ (HTTP 403)"
-            404 -> "Папка не найдена на Google Диске (HTTP 404)"
-            429 -> "Превышен лимит запросов Google Диска (HTTP 429). Повторите позже"
+        val msg = when {
+            usingPublicKey && (resp.statusCode == 403 || resp.statusCode == 404) ->
+                "Папка Google Диска недоступна по публичной ссылке (HTTP ${resp.statusCode}). Проверьте, что включён доступ «Все, у кого есть ссылка → Читатель», или войдите в Google через браузер."
+            resp.statusCode == 401 -> "Google Диск отклонил токен доступа (HTTP 401)"
+            resp.statusCode == 403 -> "Нет доступа к папке Google Диска или неверный API-ключ (HTTP 403)"
+            resp.statusCode == 404 -> "Папка не найдена на Google Диске (HTTP 404)"
+            resp.statusCode == 429 -> "Превышен лимит запросов Google Диска (HTTP 429). Повторите позже"
             else -> "Ошибка Google Диска (HTTP ${resp.statusCode})"
         }
         throw CloudApiException(msg, resp.statusCode)
@@ -195,7 +207,8 @@ class GoogleDriveClient(
 
     private data class DriveAuth(
         val apiKeyQuery: String?,
-        val headers: Map<String, String>
+        val headers: Map<String, String>,
+        val usingBuiltInPublicKey: Boolean
     )
 
     private data class FolderTask(

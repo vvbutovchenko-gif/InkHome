@@ -32,7 +32,7 @@ Zero animations, zero background services, zero telemetry, and no bloated stock 
 - **Local Library (SAF):** Attach one or more book folders with zero broad storage permissions; search, sort, and use the per-book **`⋮`** menu (*Open*, *Book info*, safe SAF *Delete file* with confirmation).
 - **Built-in Cloud Sync (Yandex Disk + Google Drive + WebDAV):**
   - **Yandex Disk:** 1-tap browser sign-in (OAuth 2.0 + PKCE, zero client secret) or public folder link sync with no login at all.
-  - **Google Drive:** 1-tap sign-in via built-in public Android OAuth Client ID (with an optional custom Client ID fallback if Google's ~100-user unverified app limit is reached).
+  - **Google Drive:** sync via a **public folder link with zero sign-in and zero 100-user limit**, or 1-tap private folder sign-in via built-in Android OAuth Client ID (plus custom Client ID fallback).
   - **WebDAV:** 1-tap presets for **Yandex Disk**, **Mail.ru Cloud**, and **Nextcloud / NAS** — zero developer consoles, zero user limits, just username + app password.
   - **One-tap multi-cloud sync** supporting shared or separate local folders, automatic token refresh, and `0` background services. See [docs/CLOUD-SYNC.en.md](docs/CLOUD-SYNC.en.md).
 - **E-Ink Display & Wi-Fi Controls:**

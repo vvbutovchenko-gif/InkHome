@@ -1078,4 +1078,66 @@ class CloudSyncTest {
         assertFalse("Yandex PKCE exchange must not send client_secret", capturedForm.containsKey("client_secret"))
         assertEquals(yPending.codeVerifier, capturedForm["code_verifier"])
     }
+
+    @Test
+    fun t14_googleDrivePublicLinkUsesBuiltInRestrictedApiKeyWithAndroidHeaders() {
+        val prevFlag = CloudInputParser.hasBuiltInGooglePublicApiKey
+        try {
+            CloudInputParser.hasBuiltInGooglePublicApiKey = true
+            val cfg = CloudSyncConfig(
+                provider = CloudProvider.GOOGLE_DRIVE,
+                remoteFolder = "https://drive.google.com/drive/folders/1PublicFolderId999",
+                credential = "",
+                localTreeUri = "content://tree/books"
+            )
+            assertTrue(CloudInputParser.isGoogleDrivePublicLink(cfg.remoteFolder))
+            assertNull(CloudInputParser.validateConfig(cfg))
+
+            var seenListUrl = ""
+            var seenListHeaders = emptyMap<String, String>()
+            var seenDownloadHeaders = emptyMap<String, String>()
+            val fakeHttp = object : CloudHttpClient {
+                override fun getText(url: String, headers: Map<String, String>, isCancelled: () -> Boolean): CloudHttpResponse {
+                    seenListUrl = url
+                    seenListHeaders = headers
+                    return CloudHttpResponse(
+                        200,
+                        """{"files":[{"id":"book1","name":"Hobbit.epub","mimeType":"application/epub+zip","size":"512"}]}"""
+                    )
+                }
+
+                override fun downloadTo(
+                    url: String,
+                    headers: Map<String, String>,
+                    output: OutputStream,
+                    isCancelled: () -> Boolean
+                ): Long {
+                    assertTrue(url.contains("key=AIzaBuiltInRestrictedKey"))
+                    seenDownloadHeaders = headers
+                    val data = "BOOK".toByteArray()
+                    output.write(data)
+                    return data.size.toLong()
+                }
+            }
+
+            val client = GoogleDriveClient(
+                http = fakeHttp,
+                builtInPublicApiKey = "AIzaBuiltInRestrictedKey",
+                androidPackageName = "app.inkhome",
+                androidCertSha1Hex = "580fbaab649098247d2687705baf4499166abe2a"
+            )
+            val books = client.listBooks(cfg)
+            assertEquals(listOf("Hobbit.epub"), books.map { it.name })
+            assertTrue(seenListUrl.contains("key=AIzaBuiltInRestrictedKey"))
+            assertEquals("app.inkhome", seenListHeaders["X-Android-Package"])
+            assertEquals("580fbaab649098247d2687705baf4499166abe2a", seenListHeaders["X-Android-Cert"])
+
+            val out = ByteArrayOutputStream()
+            assertEquals(4L, client.downloadBook(cfg, books[0], out))
+            assertEquals("app.inkhome", seenDownloadHeaders["X-Android-Package"])
+            assertEquals("580fbaab649098247d2687705baf4499166abe2a", seenDownloadHeaders["X-Android-Cert"])
+        } finally {
+            CloudInputParser.hasBuiltInGooglePublicApiKey = prevFlag
+        }
+    }
 }

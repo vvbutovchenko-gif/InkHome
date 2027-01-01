@@ -548,7 +548,9 @@ internal class CloudSyncWindow(
             val isYandex = draft.provider == CloudProvider.YANDEX_DISK
             val isGoogle = draft.provider == CloudProvider.GOOGLE_DRIVE
             val isWebDav = draft.provider == CloudProvider.WEBDAV
-            val publicLink = isYandex && CloudInputParser.isYandexPublicLink(remoteInput.text.toString())
+            val publicYandexLink = isYandex && CloudInputParser.isYandexPublicLink(remoteInput.text.toString())
+            val publicGoogleLink = isGoogle && cloud.hasBuiltInGooglePublicApiKey() &&
+                CloudInputParser.isGoogleDrivePublicLink(remoteInput.text.toString())
             enabledCheck.isChecked = draft.enabled
 
             browserLoginBtn.visibility = if (isWebDav) View.GONE else View.VISIBLE
@@ -560,18 +562,27 @@ internal class CloudSyncWindow(
             if (isGoogle) {
                 val hasCustomGoogleId = draft.googleClientId.trim().isNotEmpty()
                 val hasBuiltInAndroid = cloud.builtInGoogleAndroidClientId().isNotEmpty()
-                googleNoteView.text = when {
+                val hasPublicKey = cloud.hasBuiltInGooglePublicApiKey()
+                val publicHint = if (hasPublicKey) {
+                    I18n.tr(
+                        "Без входа и без лимита: откройте папку в Google Диске («Все, у кого есть ссылка → Читатель») и вставьте ссылку ниже.\n",
+                        "No sign-in or user limit: share a Google Drive folder (\"Anyone with the link → Viewer\") and paste its link below.\n"
+                    )
+                } else {
+                    ""
+                }
+                googleNoteView.text = publicHint + when {
                     hasCustomGoogleId -> I18n.tr(
-                        "Используется ваш собственный OAuth Client ID (без лимита 100 пользователей).",
-                        "Using your custom OAuth Client ID (no 100-user limit)."
+                        "Для личных папок используется ваш собственный OAuth Client ID (без лимита 100 пользователей).",
+                        "Private folders use your custom OAuth Client ID (no 100-user limit)."
                     )
                     hasBuiltInAndroid -> I18n.tr(
-                        "Вход в 1 нажатие через встроенный ключ InkHome (при первом входе нажмите «Дополнительно → Перейти в InkHome»). Лимит Google для неверифицированных приложений — до ~100 пользователей; если лимит исчерпан, укажите свой Client ID.",
-                        "One-tap sign-in uses InkHome's built-in Android Client ID (on first sign-in tap Advanced → Go to InkHome). Google limits unverified apps to ~100 users; if full, enter your own Client ID."
+                        "Для личной папки: вход через встроенный ключ InkHome (при первом входе нажмите «Дополнительно → Перейти в InkHome», лимит Google ~100 пользователей; если исчерпан — укажите свой Client ID).",
+                        "For private folders: built-in Android Client ID (on first sign-in tap Advanced → Go to InkHome; ~100-user Google limit; enter your own Client ID if full)."
                     )
                     else -> I18n.tr(
-                        "Для Google Диска укажите свой OAuth Client ID (инструкция: docs/CLOUD-SYNC.md).",
-                        "For Google Drive, enter your OAuth Client ID (guide: docs/CLOUD-SYNC.en.md)."
+                        "Для личной папки укажите свой OAuth Client ID (инструкция: docs/CLOUD-SYNC.md).",
+                        "For private folders, enter your OAuth Client ID (guide: docs/CLOUD-SYNC.en.md)."
                     )
                 }
             }
@@ -579,8 +590,9 @@ internal class CloudSyncWindow(
             step1Status.text = when {
                 isWebDav -> I18n.tr("1. Сервер и пароль приложения WebDAV:", "1. WebDAV server & app password:")
                 draft.hasCredential -> I18n.tr("1. Аккаунт: вход выполнен (${draft.provider.displayName})", "1. Account: signed in (${draft.provider.displayName})")
-                publicLink -> I18n.tr("1. Аккаунт: не требуется (публичная ссылка)", "1. Account: not required (public link)")
+                publicYandexLink || publicGoogleLink -> I18n.tr("1. Аккаунт: не требуется (публичная ссылка)", "1. Account: not required (public link)")
                 isYandex -> I18n.tr("1. Аккаунт: войдите через браузер или вставьте публичную ссылку ниже", "1. Account: sign in via browser or paste a public link below")
+                cloud.hasBuiltInGooglePublicApiKey() -> I18n.tr("1. Аккаунт: войдите через браузер или вставьте публичную ссылку Google Диска ниже", "1. Account: sign in via browser or paste a public Google Drive folder link below")
                 else -> I18n.tr("1. Аккаунт: войдите через браузер (Google Диск)", "1. Account: sign in via browser (Google Drive)")
             }
             browserLoginBtn.text = if (draft.hasCredential) {
@@ -591,7 +603,7 @@ internal class CloudSyncWindow(
             remoteInput.hint = when {
                 isYandex -> I18n.tr("Публичная ссылка https://disk.yandex.ru/d/... или /Книги", "Public link https://disk.yandex.ru/d/... or /Books")
                 isWebDav -> I18n.tr("Путь на сервере (например, / или /Книги)", "Server folder path (e.g. / or /Books)")
-                else -> I18n.tr("Ссылка/ID папки Google Диска или нажмите «Выбрать папку»", "Google Drive folder link/ID or tap Browse cloud folder")
+                else -> I18n.tr("Публичная ссылка https://drive.google.com/drive/folders/... или «Выбрать папку»", "Public link https://drive.google.com/drive/folders/... or Browse")
             }
             step2Label.text = I18n.tr("2. Папка в облаке: ${draft.displayRemoteLabel()}", "2. Cloud folder: ${draft.displayRemoteLabel()}")
             step3Label.text = if (draft.localTreeUri.isNotBlank()) {
@@ -749,23 +761,28 @@ internal class CloudSyncWindow(
             val current = snapshotDraft()
             val isYandexPublic = current.provider == CloudProvider.YANDEX_DISK &&
                 CloudInputParser.isYandexPublicLink(current.remoteFolder)
-            if (!current.hasCredential && !isYandexPublic) {
+            val isGooglePublic = current.provider == CloudProvider.GOOGLE_DRIVE &&
+                cloud.hasBuiltInGooglePublicApiKey() &&
+                CloudInputParser.isGoogleDrivePublicLink(current.remoteFolder)
+            if (!current.hasCredential && !isYandexPublic && !isGooglePublic) {
                 val msg = if (current.provider == CloudProvider.WEBDAV) {
                     I18n.tr("Сначала укажите HTTPS-адрес, логин и пароль приложения WebDAV", "Enter WebDAV HTTPS URL, username, and app password first")
                 } else {
-                    I18n.tr("Сначала выполните вход через браузер (или введите публичную ссылку Яндекс Диска)", "Sign in via browser first (or enter a Yandex Disk public link)")
+                    I18n.tr("Сначала выполните вход через браузер (или введите публичную ссылку на папку)", "Sign in via browser first (or enter a public folder link)")
                 }
                 notifyUser(msg)
                 return@setOnClickListener
             }
             editor.dismiss()
-            val startId = when (current.provider) {
-                CloudProvider.YANDEX_DISK, CloudProvider.WEBDAV -> "/"
-                CloudProvider.GOOGLE_DRIVE -> "root"
+            val startId = when {
+                isGooglePublic -> CloudInputParser.extractGoogleDriveFolderId(current.remoteFolder) ?: "root"
+                current.provider == CloudProvider.YANDEX_DISK || current.provider == CloudProvider.WEBDAV -> "/"
+                else -> "root"
             }
-            val startLabel = when (current.provider) {
-                CloudProvider.YANDEX_DISK, CloudProvider.WEBDAV -> "/"
-                CloudProvider.GOOGLE_DRIVE -> I18n.tr("Мой диск", "My Drive")
+            val startLabel = when {
+                isGooglePublic -> I18n.tr("Публичная папка", "Shared folder")
+                current.provider == CloudProvider.YANDEX_DISK || current.provider == CloudProvider.WEBDAV -> "/"
+                else -> I18n.tr("Мой диск", "My Drive")
             }
             openRemoteFolderBrowser(current, listOf(startId to startLabel))
         }

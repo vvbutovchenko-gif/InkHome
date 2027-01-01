@@ -10,6 +10,10 @@ YandexClientID=
 # Google Cloud Android OAuth 2.0 Client ID (package app.inkhome + signing SHA-1, Custom URI scheme enabled, no secret):
 GoogleAndroidClientID=
 
+# Google Cloud restricted Android API Key (restricted to app.inkhome + signing SHA-1 + Google Drive API only)
+# Enables public Google Drive folder link sync without OAuth login or 100-user cap:
+GoogleDriveApiKey=
+
 # Optional: Local-only private credentials (never embedded when -Pinkhome.publicRelease=true)
 # YandexClientSecret=
 # GoogleClientID=

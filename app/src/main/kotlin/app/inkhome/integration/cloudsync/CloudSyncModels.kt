@@ -59,6 +59,7 @@ data class CloudSyncConfig(
         remoteFolderLabel.isNotBlank() -> remoteFolderLabel
         remoteFolder.equals("root", ignoreCase = true) -> I18n.tr("Мой диск", "My Drive")
         CloudInputParser.isYandexPublicLink(remoteFolder) -> I18n.tr("Публичная ссылка", "Public link")
+        CloudInputParser.isGoogleDrivePublicLink(remoteFolder) -> I18n.tr("Публичная ссылка Google", "Google public link")
         remoteFolder.isNotBlank() -> remoteFolder
         else -> I18n.tr("не выбрана", "not selected")
     }
@@ -214,6 +215,16 @@ object CloudInputParser {
         return null
     }
 
+    @Volatile
+    var hasBuiltInGooglePublicApiKey: Boolean = false
+
+    fun isGoogleDrivePublicLink(input: String): Boolean {
+        val trimmed = input.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+        val id = extractGoogleDriveFolderId(trimmed) ?: return false
+        return !id.equals("root", ignoreCase = true)
+    }
+
     fun isGoogleApiKey(credential: String): Boolean = credential.trim().startsWith("AIza")
 
     fun cleanCredential(raw: String): String {
@@ -277,8 +288,9 @@ object CloudInputParser {
                 if (extractGoogleDriveFolderId(remote) == null) {
                     return "Некорректная ссылка или ID папки Google Диска"
                 }
-                if (cred.isEmpty()) {
-                    return "Для Google Диска укажите API-ключ (для папки по ссылке) или OAuth-токен"
+                val canUsePublicKey = hasBuiltInGooglePublicApiKey && isGoogleDrivePublicLink(remote)
+                if (cred.isEmpty() && !canUsePublicKey) {
+                    return "Для Google Диска войдите через браузер (или вставьте публичную ссылку на папку https://drive.google.com/drive/folders/...)"
                 }
             }
             CloudProvider.WEBDAV -> {

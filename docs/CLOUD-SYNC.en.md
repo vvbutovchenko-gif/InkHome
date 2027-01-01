@@ -41,7 +41,12 @@ You can configure and sync up to three providers simultaneously: **Yandex Disk**
 
 ## 3. Google Drive
 
-### 1-Tap Sign-In (Built-in Android Client ID)
+### Option A: Public Folder Link — No Sign-In & No 100-User Limit!
+1. Share your book folder in Google Drive as **Anyone with the link → Viewer** and copy the folder URL (`https://drive.google.com/drive/folders/...`).
+2. In InkHome, open **`⋮`** → **Configure Google Drive**, paste the link into **2. Cloud folder** (skip signing in!), pick your local folder → **Save**.
+3. Works with zero OAuth sign-in, zero Google warning screen, and zero 100-user limit.
+
+### Option B: Private Folder — 1-Tap Sign-In (Built-in Android Client ID)
 1. Open **`⋮`** → **Configure Google Drive** → **Sign in via browser (Google Drive)**.
 2. Sign in to your Google account. Because InkHome is a free open-source app without Google's paid commercial CASA audit, Google displays a one-time warning screen: tap **Advanced → Go to InkHome** and grant read-only Drive access (`drive.readonly`).
 3. Return to InkHome, choose your cloud folder and local folder → **Save**.

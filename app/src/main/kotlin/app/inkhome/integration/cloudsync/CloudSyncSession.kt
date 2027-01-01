@@ -45,7 +45,12 @@ internal class CloudSyncSession private constructor(context: Context) {
 
     private val httpClient = HttpsUrlCloudHttpClient()
     private val yandexClient = YandexDiskClient(httpClient)
-    private val googleClient = GoogleDriveClient(httpClient)
+    private val googleClient = GoogleDriveClient(
+        http = httpClient,
+        builtInPublicApiKey = app.inkhome.BuildConfig.GOOGLE_DRIVE_API_KEY,
+        androidPackageName = appContext.packageName,
+        androidCertSha1Hex = computeSigningCertSha1Hex(appContext)
+    )
     private val webDavClient = WebDavClient(httpClient)
     private val engine = CloudSyncEngine(
         yandexClient = yandexClient,
@@ -69,6 +74,8 @@ internal class CloudSyncSession private constructor(context: Context) {
     private var activeLoopbackServer: LoopbackOAuthServer? = null
 
     init {
+        CloudInputParser.hasBuiltInGooglePublicApiKey =
+            app.inkhome.BuildConfig.GOOGLE_DRIVE_API_KEY.isNotBlank()
         store.migrateBuiltInCredentialsIfNeeded(
             yandexId = app.inkhome.BuildConfig.YANDEX_CLIENT_ID,
             yandexSecret = app.inkhome.BuildConfig.YANDEX_CLIENT_SECRET,
@@ -141,6 +148,9 @@ internal class CloudSyncSession private constructor(context: Context) {
             main.post { listener(delivery) }
         }
     }
+
+    fun hasBuiltInGooglePublicApiKey(): Boolean =
+        app.inkhome.BuildConfig.GOOGLE_DRIVE_API_KEY.isNotBlank()
 
     fun builtInGoogleAndroidClientId(): String = app.inkhome.BuildConfig.GOOGLE_ANDROID_CLIENT_ID.trim()
 
@@ -662,5 +672,28 @@ internal class CloudSyncSession private constructor(context: Context) {
             instance ?: synchronized(this) {
                 instance ?: CloudSyncSession(context.applicationContext).also { instance = it }
             }
+
+        @Suppress("DEPRECATION")
+        private fun computeSigningCertSha1Hex(context: Context): String {
+            return runCatching {
+                val pm = context.packageManager
+                val sigBytes: ByteArray? = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    val info = pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+                    val signingInfo = info.signingInfo
+                    val sigs = if (signingInfo?.hasMultipleSigners() == true) {
+                        signingInfo.apkContentsSigners
+                    } else {
+                        signingInfo?.signingCertificateHistory
+                    }
+                    sigs?.firstOrNull()?.toByteArray()
+                } else {
+                    val info = pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNATURES)
+                    info.signatures?.firstOrNull()?.toByteArray()
+                }
+                if (sigBytes == null) return ""
+                val digest = java.security.MessageDigest.getInstance("SHA-1").digest(sigBytes)
+                digest.joinToString("") { "%02x".format(it) }
+            }.getOrDefault("")
+        }
     }
 }
