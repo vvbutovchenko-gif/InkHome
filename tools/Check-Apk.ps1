@@ -30,11 +30,12 @@ $expected = @(
     "uses-permission: name='android.permission.ACCESS_WIFI_STATE'",
     "uses-permission: name='android.permission.CHANGE_WIFI_STATE'",
     "uses-permission: name='android.permission.INTERNET'",
+    "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'",
     "uses-permission: name='android.permission.WRITE_SETTINGS'"
 )
 if ($LASTEXITCODE -ne 0 -or $permissions.Count -ne $expected.Count -or
     ($permissions -join ';') -ne ($expected -join ';')) {
-    throw "Expected only ACCESS_NETWORK_STATE, ACCESS_WIFI_STATE, CHANGE_WIFI_STATE, INTERNET, and WRITE_SETTINGS, got: $($permissions -join ', ')"
+    throw "Expected only ACCESS_NETWORK_STATE, ACCESS_WIFI_STATE, CHANGE_WIFI_STATE, INTERNET, REQUEST_INSTALL_PACKAGES, and WRITE_SETTINGS, got: $($permissions -join ', ')"
 }
-Write-Output 'Verified ACCESS_NETWORK_STATE, ACCESS_WIFI_STATE, CHANGE_WIFI_STATE, INTERNET, and WRITE_SETTINGS only'
+Write-Output 'Verified ACCESS_NETWORK_STATE, ACCESS_WIFI_STATE, CHANGE_WIFI_STATE, INTERNET, REQUEST_INSTALL_PACKAGES, and WRITE_SETTINGS only'
 Get-FileHash -Algorithm SHA256 -LiteralPath $Apk | Format-List Hash,Path

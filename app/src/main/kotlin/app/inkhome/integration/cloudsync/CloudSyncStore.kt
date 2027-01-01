@@ -16,6 +16,13 @@ interface CloudSyncStore {
         clientId: String = "",
         tokenExpiresAtMillis: Long = 0L
     ) {}
+    fun saveClientCredentials(provider: CloudProvider, clientId: String, clientSecret: String = "") {}
+    fun migrateBuiltInCredentialsIfNeeded(
+        yandexId: String,
+        yandexSecret: String,
+        googleId: String,
+        googleSecret: String
+    ) {}
     fun clearProvider(provider: CloudProvider) {}
     fun clear()
 }
@@ -67,6 +74,8 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
             refreshToken = refreshToken,
             yandexClientId = prefs.getString(KEY_YANDEX_CLIENT_ID, "").orEmpty(),
             googleClientId = prefs.getString(KEY_GOOGLE_CLIENT_ID, "").orEmpty(),
+            yandexClientSecret = prefs.getString(KEY_YANDEX_CLIENT_SECRET, "").orEmpty(),
+            googleClientSecret = prefs.getString(KEY_GOOGLE_CLIENT_SECRET, "").orEmpty(),
             localTreeUri = localTreeUri,
             localFolderLabel = localFolderLabel,
             tokenExpiresAtMillis = tokenExpiresAt
@@ -77,7 +86,9 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
         val loaded = load(provider)
         return loaded.copy(
             yandexClientId = loaded.yandexClientId.ifBlank { fallbackBase.yandexClientId },
-            googleClientId = loaded.googleClientId.ifBlank { fallbackBase.googleClientId }
+            googleClientId = loaded.googleClientId.ifBlank { fallbackBase.googleClientId },
+            yandexClientSecret = loaded.yandexClientSecret.ifBlank { fallbackBase.yandexClientSecret },
+            googleClientSecret = loaded.googleClientSecret.ifBlank { fallbackBase.googleClientSecret }
         )
     }
 
@@ -101,6 +112,10 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
         val cleanedRemoteLabel = config.remoteFolderLabel.trim()
         val cleanedLocalUri = config.localTreeUri.trim()
         val cleanedLocalLabel = config.localFolderLabel.trim()
+        val existingYandexId = prefs.getString(KEY_YANDEX_CLIENT_ID, "").orEmpty()
+        val existingGoogleId = prefs.getString(KEY_GOOGLE_CLIENT_ID, "").orEmpty()
+        val existingYandexSecret = prefs.getString(KEY_YANDEX_CLIENT_SECRET, "").orEmpty()
+        val existingGoogleSecret = prefs.getString(KEY_GOOGLE_CLIENT_SECRET, "").orEmpty()
         prefs.edit()
             .putString(KEY_PROVIDER, config.provider.name)
             .putString(KEY_REMOTE_FOLDER, cleanedRemote)
@@ -118,8 +133,10 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
             .putLong("${pfx}token_expires_at", effectiveExpiresAt)
             .putString("${pfx}local_tree_uri", cleanedLocalUri)
             .putString("${pfx}local_folder_label", cleanedLocalLabel)
-            .putString(KEY_YANDEX_CLIENT_ID, config.yandexClientId.trim())
-            .putString(KEY_GOOGLE_CLIENT_ID, config.googleClientId.trim())
+            .putString(KEY_YANDEX_CLIENT_ID, config.yandexClientId.trim().ifEmpty { existingYandexId })
+            .putString(KEY_GOOGLE_CLIENT_ID, config.googleClientId.trim().ifEmpty { existingGoogleId })
+            .putString(KEY_YANDEX_CLIENT_SECRET, config.yandexClientSecret.trim().ifEmpty { existingYandexSecret })
+            .putString(KEY_GOOGLE_CLIENT_SECRET, config.googleClientSecret.trim().ifEmpty { existingGoogleSecret })
             .apply()
     }
 
@@ -154,6 +171,46 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
             }
         }
         editor.apply()
+    }
+
+    override fun saveClientCredentials(provider: CloudProvider, clientId: String, clientSecret: String) {
+        val cid = clientId.trim()
+        val secret = clientSecret.trim()
+        val editor = prefs.edit()
+        when (provider) {
+            CloudProvider.YANDEX_DISK -> {
+                if (cid.isNotEmpty()) editor.putString(KEY_YANDEX_CLIENT_ID, cid)
+                if (secret.isNotEmpty()) editor.putString(KEY_YANDEX_CLIENT_SECRET, secret)
+            }
+            CloudProvider.GOOGLE_DRIVE -> {
+                if (cid.isNotEmpty()) editor.putString(KEY_GOOGLE_CLIENT_ID, cid)
+                if (secret.isNotEmpty()) editor.putString(KEY_GOOGLE_CLIENT_SECRET, secret)
+            }
+        }
+        editor.apply()
+    }
+
+    override fun migrateBuiltInCredentialsIfNeeded(
+        yandexId: String,
+        yandexSecret: String,
+        googleId: String,
+        googleSecret: String
+    ) {
+        val editor = prefs.edit()
+        var changed = false
+        if (yandexId.isNotBlank() && prefs.getString(KEY_YANDEX_CLIENT_ID, "").isNullOrBlank()) {
+            editor.putString(KEY_YANDEX_CLIENT_ID, yandexId.trim()); changed = true
+        }
+        if (yandexSecret.isNotBlank() && prefs.getString(KEY_YANDEX_CLIENT_SECRET, "").isNullOrBlank()) {
+            editor.putString(KEY_YANDEX_CLIENT_SECRET, yandexSecret.trim()); changed = true
+        }
+        if (googleId.isNotBlank() && prefs.getString(KEY_GOOGLE_CLIENT_ID, "").isNullOrBlank()) {
+            editor.putString(KEY_GOOGLE_CLIENT_ID, googleId.trim()); changed = true
+        }
+        if (googleSecret.isNotBlank() && prefs.getString(KEY_GOOGLE_CLIENT_SECRET, "").isNullOrBlank()) {
+            editor.putString(KEY_GOOGLE_CLIENT_SECRET, googleSecret.trim()); changed = true
+        }
+        if (changed) editor.apply()
     }
 
     override fun clearProvider(provider: CloudProvider) {
@@ -205,6 +262,8 @@ class SharedPrefsCloudSyncStore(context: Context) : CloudSyncStore {
         private const val KEY_TOKEN_EXPIRES_AT = "token_expires_at"
         private const val KEY_YANDEX_CLIENT_ID = "yandex_client_id"
         private const val KEY_GOOGLE_CLIENT_ID = "google_client_id"
+        private const val KEY_YANDEX_CLIENT_SECRET = "yandex_client_secret"
+        private const val KEY_GOOGLE_CLIENT_SECRET = "google_client_secret"
         private const val KEY_LOCAL_TREE_URI = "local_tree_uri"
         private const val KEY_LOCAL_FOLDER_LABEL = "local_folder_label"
     }

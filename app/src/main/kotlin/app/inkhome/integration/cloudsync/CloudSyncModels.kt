@@ -23,6 +23,8 @@ data class CloudSyncConfig(
     val refreshToken: String = "",
     val yandexClientId: String = "",
     val googleClientId: String = "",
+    val yandexClientSecret: String = "",
+    val googleClientSecret: String = "",
     val localTreeUri: String = "",
     val localFolderLabel: String = "",
     val tokenExpiresAtMillis: Long = 0L
@@ -37,6 +39,11 @@ data class CloudSyncConfig(
     fun clientIdFor(target: CloudProvider = provider): String = when (target) {
         CloudProvider.YANDEX_DISK -> yandexClientId.trim()
         CloudProvider.GOOGLE_DRIVE -> googleClientId.trim()
+    }
+
+    fun clientSecretFor(target: CloudProvider = provider): String = when (target) {
+        CloudProvider.YANDEX_DISK -> yandexClientSecret.trim()
+        CloudProvider.GOOGLE_DRIVE -> googleClientSecret.trim()
     }
 
     fun displayRemoteLabel(): String = when {

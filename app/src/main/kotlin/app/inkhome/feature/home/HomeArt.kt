@@ -9,12 +9,16 @@ import app.inkhome.feature.panel.PanelColors
 
 internal enum class Glyph {
     BOOK, FOLDER, SHELF, GRID, GEAR, SUN, SCREEN, EMPTY, SLIDERS, WIFI, SYNC,
-    LAYOUT, PINS, EYE, GESTURE, POWER, WALLPAPER, HOME, CLOSE, MORE_VERT, DOC
+    LAYOUT, PINS, EYE, GESTURE, POWER, WALLPAPER, HOME, CLOSE, MORE_VERT, DOC, DOWNLOAD
 }
 
-internal class HomeGlyph(private val kind: Glyph, private val size: Int) : Drawable() {
+internal class HomeGlyph(
+    private val kind: Glyph,
+    private val size: Int,
+    color: Int = PanelColors.INK
+) : Drawable() {
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = PanelColors.INK
+        this.color = color
         style = Paint.Style.STROKE
         strokeWidth = if (kind == Glyph.EMPTY) 1.1f else 1.7f
         strokeCap = Paint.Cap.ROUND
@@ -195,6 +199,17 @@ internal class HomeGlyph(private val kind: Glyph, private val size: Int) : Drawa
                 drawRoundRect(3f, 3f, 21f, 21f, 2.5f, 2.5f, pen)
                 drawLine(8.5f, 8.5f, 15.5f, 15.5f, pen)
                 drawLine(15.5f, 8.5f, 8.5f, 15.5f, pen)
+            }
+            Glyph.DOWNLOAD -> {
+                drawLine(12f, 4f, 12f, 15f, pen)
+                drawLine(7.5f, 10.5f, 12f, 15f, pen)
+                drawLine(16.5f, 10.5f, 12f, 15f, pen)
+                drawPath(Path().apply {
+                    moveTo(4f, 16f)
+                    lineTo(4f, 19.5f)
+                    lineTo(20f, 19.5f)
+                    lineTo(20f, 16f)
+                }, pen)
             }
         }
         restore()

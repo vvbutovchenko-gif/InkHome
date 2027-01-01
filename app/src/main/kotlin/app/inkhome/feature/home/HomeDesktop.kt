@@ -284,8 +284,8 @@ internal class HomeDesktop(
                     val card = (convertView as? android.widget.LinearLayout) ?: android.widget.LinearLayout(host).apply {
                         orientation = android.widget.LinearLayout.VERTICAL
                         gravity = android.view.Gravity.CENTER
-                        setPadding(host.dp(8), host.dp(12), host.dp(8), host.dp(10))
-                        minimumHeight = host.dp(if (wide) 114 else 128)
+                        setPadding(host.dp(8), host.dp(10), host.dp(8), host.dp(8))
+                        minimumHeight = host.dp(if (wide) 106 else 112)
                         background = app.inkhome.feature.panel.roundedBoxDrawable(host, radiusDp = 14f, strokeDp = 1.25f)
                         addView(android.widget.ImageView(host).apply {
                             scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
@@ -335,6 +335,40 @@ internal class HomeDesktop(
         root.addView(grid, android.widget.LinearLayout.LayoutParams(
             android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
         ))
+
+        val availableUpdate = app.inkhome.integration.update.AppUpdateSession.get(host).availableRelease()
+        val hasUpdate = availableUpdate != null
+        val updateFg = if (hasUpdate) android.graphics.Color.WHITE else app.inkhome.feature.panel.PanelColors.INK
+        val updateBg = if (hasUpdate) app.inkhome.feature.panel.PanelColors.INK else android.graphics.Color.WHITE
+        val updateBar = android.widget.LinearLayout(host).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER
+            minimumHeight = host.dp(48)
+            setPadding(host.dp(14), host.dp(6), host.dp(14), host.dp(6))
+            background = app.inkhome.feature.panel.roundedBoxDrawable(host, fillColor = updateBg, radiusDp = 14f, strokeDp = 1.4f)
+            val icon = HomeGlyph(Glyph.DOWNLOAD, host.dp(20), updateFg)
+            val tv = android.widget.TextView(host).apply {
+                text = if (hasUpdate) {
+                    I18n.tr("Доступно обновление · InkHome ${availableUpdate!!.version}", "Update available · InkHome ${availableUpdate!!.version}")
+                } else {
+                    I18n.tr("Обновление InkHome · v${app.inkhome.BuildConfig.VERSION_NAME}", "InkHome Updates · v${app.inkhome.BuildConfig.VERSION_NAME}")
+                }
+                setTextColor(updateFg)
+                textSize = 15f
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                gravity = android.view.Gravity.CENTER
+                compoundDrawablePadding = host.dp(8)
+                setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null)
+            }
+            addView(tv)
+            setOnClickListener {
+                closeMenu()
+                send(HomeAction.Updates)
+            }
+        }
+        root.addView(updateBar, android.widget.LinearLayout.LayoutParams(
+            android.widget.LinearLayout.LayoutParams.MATCH_PARENT, host.dp(48)
+        ).apply { topMargin = host.dp(10) })
 
         val created = android.app.Dialog(host, R.style.InkTheme).apply {
             requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
@@ -808,6 +842,40 @@ internal class HomeDesktop(
         root.addView(grid, android.widget.LinearLayout.LayoutParams(
             android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
         ))
+
+        val availableUpdate = app.inkhome.integration.update.AppUpdateSession.get(host).availableRelease()
+        val hasUpdate = availableUpdate != null
+        val updateFg = if (hasUpdate) android.graphics.Color.WHITE else app.inkhome.feature.panel.PanelColors.INK
+        val updateBg = if (hasUpdate) app.inkhome.feature.panel.PanelColors.INK else android.graphics.Color.WHITE
+        val updateBar = android.widget.LinearLayout(host).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER
+            minimumHeight = host.dp(48)
+            setPadding(host.dp(14), host.dp(6), host.dp(14), host.dp(6))
+            background = app.inkhome.feature.panel.roundedBoxDrawable(host, fillColor = updateBg, radiusDp = 14f, strokeDp = 1.4f)
+            val icon = HomeGlyph(Glyph.DOWNLOAD, host.dp(20), updateFg)
+            val tv = android.widget.TextView(host).apply {
+                text = if (hasUpdate) {
+                    I18n.tr("Доступно обновление · InkHome ${availableUpdate!!.version}", "Update available · InkHome ${availableUpdate!!.version}")
+                } else {
+                    I18n.tr("Обновление InkHome · v${app.inkhome.BuildConfig.VERSION_NAME}", "InkHome Updates · v${app.inkhome.BuildConfig.VERSION_NAME}")
+                }
+                setTextColor(updateFg)
+                textSize = 15f
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                gravity = android.view.Gravity.CENTER
+                compoundDrawablePadding = host.dp(8)
+                setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null)
+            }
+            addView(tv)
+            setOnClickListener {
+                closeMenu()
+                send(HomeAction.Updates)
+            }
+        }
+        root.addView(updateBar, android.widget.LinearLayout.LayoutParams(
+            android.widget.LinearLayout.LayoutParams.MATCH_PARENT, host.dp(48)
+        ).apply { topMargin = host.dp(10) })
 
         val created = android.app.Dialog(host, R.style.InkTheme).apply {
             requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)

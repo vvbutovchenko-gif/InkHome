@@ -80,8 +80,11 @@ internal class HomeView(context: Context, private val send: (HomeAction) -> Unit
             setOnClickListener { send(action) }
         }
 
-    private var syncTitle = I18n.tr("Синхронизация книг", "Book sync")
+    private var syncTitle = I18n.tr("Синхронизация", "Sync")
     private var syncText: TextView? = null
+    private var updateAvailableVersion: String? = null
+    private var updateContainer: LinearLayout? = null
+    private var updateText: TextView? = null
     private var dateLabel = PanelTimeFormatter.formatDate(System.currentTimeMillis())
     private var dateTextView: TextView? = null
     private var wifiEnabled: Boolean? = null
@@ -141,6 +144,37 @@ internal class HomeView(context: Context, private val send: (HomeAction) -> Unit
                 it.contentDescription = label
             }
         }
+    }
+
+    fun bindUpdate(availableVersion: String?) {
+        val cleaned = availableVersion?.trim()?.takeIf { it.isNotEmpty() }
+        updateAvailableVersion = cleaned
+        applyUpdatePillStyle()
+    }
+
+    private fun applyUpdatePillStyle() {
+        val container = updateContainer ?: return
+        val tv = updateText ?: return
+        val ver = updateAvailableVersion
+        val hasUpdate = ver != null
+        val text = if (hasUpdate) {
+            I18n.tr("Обновление · $ver", "Update · $ver")
+        } else {
+            I18n.tr("Обновление", "Updates")
+        }
+        val fg = if (hasUpdate) Color.WHITE else ink
+        val bg = if (hasUpdate) ink else Color.WHITE
+        container.background = roundedBoxDrawable(context, fillColor = bg, radiusDp = 13f, strokeDp = 1.8f)
+        tv.text = text
+        tv.setTextColor(fg)
+        tv.contentDescription = if (hasUpdate) {
+            I18n.tr("Доступно обновление $ver", "Update $ver available")
+        } else {
+            I18n.tr("Проверить обновления InkHome", "Check InkHome updates")
+        }
+        val icon = HomeGlyph(Glyph.DOWNLOAD, px(if (narrow) 18 else 20), fg)
+        tv.compoundDrawablePadding = px(6)
+        tv.setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null)
     }
 
     private fun populateBooks(
@@ -205,6 +239,8 @@ internal class HomeView(context: Context, private val send: (HomeAction) -> Unit
         lastLayoutKey = layoutKey
         column.removeAllViews()
         syncText = null
+        updateContainer = null
+        updateText = null
         dateTextView = null
         wifiSwitchDrawable = null
         wifiToggleView = null
@@ -262,27 +298,50 @@ internal class HomeView(context: Context, private val send: (HomeAction) -> Unit
             column.place(apps)
         }
         if (Strip.SYNC !in options.hidden) {
+            val bottomRow = box()
+            bottomRow.gravity = Gravity.CENTER_VERTICAL
+
+            // Left half: Cloud Sync + settings menu (⋮)
             val sync = box()
             sync.gravity = Gravity.CENTER
             sync.background = roundedBoxDrawable(context, radiusDp = 13f, strokeDp = 1.8f)
-            val primary = label(syncTitle, if (narrow) 14 else 17, 2).apply {
+            val primary = label(syncTitle, if (narrow) 13 else 15, 1).apply {
                 minHeight = px(54)
                 gravity = Gravity.CENTER
                 setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-                setPadding(px(14), px(4), px(12), px(4))
+                setPadding(px(10), px(4), px(6), px(4))
                 contentDescription = syncTitle
                 setOnClickListener { send(HomeAction.Sync) }
             }
             syncText = primary
             sync.place(primary, weight = 1f, w = 0)
             sync.addView(View(context).apply { setBackgroundColor(ink) },
-                LinearLayout.LayoutParams(px(1), px(28)))
-            sync.place(button("", glyph(Glyph.MORE_VERT, 23), HomeAction.SyncSettings).apply {
+                LinearLayout.LayoutParams(px(1), px(26)))
+            sync.place(button("", glyph(Glyph.MORE_VERT, 21), HomeAction.SyncSettings).apply {
                 contentDescription = I18n.tr("Настройки синхронизации", "Sync settings")
                 compoundDrawablePadding = 0
-                setPadding(px(16), 0, px(16), 0)
-            }, w = 56)
-            column.place(sync, top = 8)
+                setPadding(px(10), 0, px(10), 0)
+            }, w = 44)
+            bottomRow.place(sync, weight = 1f, w = 0)
+
+            // Right half: App Updates button (changes style automatically when a new release is detected)
+            val updBox = box().apply {
+                gravity = Gravity.CENTER
+                setOnClickListener { send(HomeAction.Updates) }
+            }
+            val updLabel = label(I18n.tr("Обновление", "Updates"), if (narrow) 13 else 15, 1).apply {
+                minHeight = px(54)
+                gravity = Gravity.CENTER
+                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                setPadding(px(10), px(4), px(10), px(4))
+            }
+            updBox.place(updLabel, w = -2)
+            updateContainer = updBox
+            updateText = updLabel
+            applyUpdatePillStyle()
+            bottomRow.place(updBox, weight = 1f, w = 0, left = 8)
+
+            column.place(bottomRow, top = 8)
         }
     }
 

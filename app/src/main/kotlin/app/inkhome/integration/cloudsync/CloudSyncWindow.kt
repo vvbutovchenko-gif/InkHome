@@ -120,9 +120,9 @@ internal class CloudSyncWindow(
     private fun refreshButtonLabel() {
         val active = cloud.loadActiveConfigs()
         val label = when (active.size) {
-            0 -> I18n.tr("Настроить синхронизацию", "Set up cloud sync")
-            1 -> I18n.tr("Синхронизация · ${active[0].provider.displayName}", "Sync · ${active[0].provider.displayName}")
-            else -> I18n.tr("Синхронизация · Яндекс + Google", "Sync · Yandex + Google")
+            0 -> I18n.tr("Облако", "Cloud sync")
+            1 -> I18n.tr("Синхронизация", "Sync")
+            else -> I18n.tr("Синхронизация", "Sync")
         }
         bindButton(label)
     }
@@ -649,11 +649,12 @@ internal class CloudSyncWindow(
 
     private fun promptClientIdAndLaunchBrowser(draft: CloudSyncConfig) {
         val provider = draft.provider
-        val builtIn = cloud.builtInClientId(provider)
+        val effectiveId = cloud.effectiveClientId(provider, draft)
         if (provider == CloudProvider.YANDEX_DISK) {
-            openYandexCodeSignIn(draft, builtIn)
+            openYandexCodeSignIn(draft, effectiveId)
             return
         }
+        val builtIn = cloud.builtInClientId(provider)
         if (builtIn.isNotBlank()) {
             launchBrowserOAuth(provider, builtIn, draft)
             return
@@ -662,8 +663,17 @@ internal class CloudSyncWindow(
         val input = EditText(host).apply {
             setSingleLine()
             hint = "OAuth Client ID"
-            setText(draft.clientIdFor(provider))
+            setText(effectiveId)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setTextColor(Color.BLACK)
+        }
+        val secretInput = EditText(host).apply {
+            setSingleLine()
+            hint = I18n.tr("OAuth Client Secret (для Google Desktop app)", "OAuth Client Secret (for Google Desktop app)")
+            setText(cloud.effectiveClientSecret(provider, draft))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             isSaveEnabled = false
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             setTextColor(Color.BLACK)
@@ -683,6 +693,9 @@ internal class CloudSyncWindow(
                 setPadding(0, host.dp(6), 0, host.dp(8))
             })
             addView(input)
+            addView(secretInput, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = host.dp(8) })
         }
         val dlg = show(
             AlertDialog.Builder(host)
@@ -699,22 +712,38 @@ internal class CloudSyncWindow(
         dlg.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val clientId = input.text.toString().trim()
+            val clientSecret = secretInput.text.toString().trim()
             if (clientId.isEmpty() || clientId.any { it <= ' ' }) {
                 notifyUser(I18n.tr("Введите корректный Client ID без пробелов", "Enter a valid Client ID without spaces"))
             } else {
+                cloud.saveClientCredentials(provider, clientId, clientSecret)
+                val updatedDraft = draft.copy(
+                    googleClientId = clientId,
+                    googleClientSecret = clientSecret
+                )
                 dlg.dismiss()
-                launchBrowserOAuth(provider, clientId, draft)
+                launchBrowserOAuth(provider, clientId, updatedDraft)
             }
         }
     }
 
     private fun openYandexCodeSignIn(draft: CloudSyncConfig, builtInClientId: String) {
-        val hasBuiltIn = builtInClientId.isNotBlank()
+        val hasBuiltIn = cloud.builtInClientId(CloudProvider.YANDEX_DISK).isNotBlank()
+        val existingSecret = cloud.effectiveClientSecret(CloudProvider.YANDEX_DISK, draft)
         val clientIdInput = if (hasBuiltIn) null else EditText(host).apply {
             setSingleLine()
             hint = I18n.tr("Client ID приложения (oauth.yandex.ru)", "App Client ID (oauth.yandex.ru)")
-            setText(draft.yandexClientId)
+            setText(builtInClientId.ifBlank { draft.yandexClientId })
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setTextColor(Color.BLACK)
+        }
+        val clientSecretInput = if (hasBuiltIn) null else EditText(host).apply {
+            setSingleLine()
+            hint = I18n.tr("Client Secret (опционально)", "Client Secret (optional)")
+            setText(existingSecret)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             isSaveEnabled = false
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             setTextColor(Color.BLACK)
@@ -780,6 +809,11 @@ internal class CloudSyncWindow(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = host.dp(8) })
             }
+            if (clientSecretInput != null) {
+                addView(clientSecretInput, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = host.dp(8) })
+            }
             addView(codeInput, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = host.dp(10) })
@@ -813,9 +847,13 @@ internal class CloudSyncWindow(
                 return@setOnClickListener
             }
             val cid = if (hasBuiltIn) builtInClientId else clientIdInput?.text?.toString()?.trim().orEmpty()
+            val csec = if (hasBuiltIn) "" else clientSecretInput?.text?.toString()?.trim().orEmpty()
             if (cid.isEmpty() || cid.any { it <= ' ' }) {
                 notifyUser(I18n.tr("Введите Client ID без пробелов", "Enter Client ID without spaces"))
                 return@setOnClickListener
+            }
+            if (!hasBuiltIn) {
+                cloud.saveClientCredentials(CloudProvider.YANDEX_DISK, cid, csec)
             }
             val authUrl = try {
                 cloud.startYandexCodeAuth(cid, draft)

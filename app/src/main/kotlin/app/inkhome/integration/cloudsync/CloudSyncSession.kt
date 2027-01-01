@@ -66,6 +66,15 @@ internal class CloudSyncSession private constructor(context: Context) {
     private var authListener: ((OAuthDelivery) -> Unit)? = null
     private var activeLoopbackServer: LoopbackOAuthServer? = null
 
+    init {
+        store.migrateBuiltInCredentialsIfNeeded(
+            yandexId = app.inkhome.BuildConfig.YANDEX_CLIENT_ID,
+            yandexSecret = app.inkhome.BuildConfig.YANDEX_CLIENT_SECRET,
+            googleId = app.inkhome.BuildConfig.GOOGLE_CLIENT_ID,
+            googleSecret = app.inkhome.BuildConfig.GOOGLE_CLIENT_SECRET
+        )
+    }
+
     fun loadConfig(): CloudSyncConfig = store.load()
 
     fun loadProviderConfig(provider: CloudProvider): CloudSyncConfig = store.load(provider)
@@ -92,12 +101,11 @@ internal class CloudSyncSession private constructor(context: Context) {
     }
 
     fun saveClientIdOnly(provider: CloudProvider, clientId: String) {
-        val current = store.load()
-        val updated = when (provider) {
-            CloudProvider.YANDEX_DISK -> current.copy(yandexClientId = clientId.trim())
-            CloudProvider.GOOGLE_DRIVE -> current.copy(googleClientId = clientId.trim())
-        }
-        store.save(updated)
+        store.saveClientCredentials(provider, clientId)
+    }
+
+    fun saveClientCredentials(provider: CloudProvider, clientId: String, clientSecret: String) {
+        store.saveClientCredentials(provider, clientId, clientSecret)
     }
 
     fun clearConfig() {
@@ -135,6 +143,21 @@ internal class CloudSyncSession private constructor(context: Context) {
     fun builtInClientId(provider: CloudProvider): String = when (provider) {
         CloudProvider.YANDEX_DISK -> app.inkhome.BuildConfig.YANDEX_CLIENT_ID.trim()
         CloudProvider.GOOGLE_DRIVE -> app.inkhome.BuildConfig.GOOGLE_CLIENT_ID.trim()
+    }
+
+    fun effectiveClientId(provider: CloudProvider, config: CloudSyncConfig = store.load(provider)): String =
+        builtInClientId(provider)
+            .ifBlank { config.clientIdFor(provider).trim() }
+            .ifBlank { store.load(provider).clientIdFor(provider).trim() }
+
+    fun effectiveClientSecret(provider: CloudProvider, config: CloudSyncConfig = store.load(provider)): String {
+        val builtIn = when (provider) {
+            CloudProvider.YANDEX_DISK -> app.inkhome.BuildConfig.YANDEX_CLIENT_SECRET.trim()
+            CloudProvider.GOOGLE_DRIVE -> app.inkhome.BuildConfig.GOOGLE_CLIENT_SECRET.trim()
+        }
+        return builtIn
+            .ifBlank { config.clientSecretFor(provider).trim() }
+            .ifBlank { store.load(provider).clientSecretFor(provider).trim() }
     }
 
     fun pendingYandexCodeDraft(): CloudSyncConfig? = synchronized(authLock) {
@@ -180,7 +203,7 @@ internal class CloudSyncSession private constructor(context: Context) {
                 http = httpClient,
                 pending = pending,
                 rawCode = code,
-                clientSecret = app.inkhome.BuildConfig.YANDEX_CLIENT_SECRET
+                clientSecret = effectiveClientSecret(CloudProvider.YANDEX_DISK, draft)
             )
             val delivery = when (exchanged) {
                 is OAuthTokenResult.Success -> {
@@ -305,7 +328,7 @@ internal class CloudSyncSession private constructor(context: Context) {
                         http = httpClient,
                         pending = p,
                         code = parsed.code,
-                        clientSecret = app.inkhome.BuildConfig.GOOGLE_CLIENT_SECRET
+                        clientSecret = effectiveClientSecret(CloudProvider.GOOGLE_DRIVE, draft)
                     )
                     val delivery = when (exchanged) {
                         is OAuthTokenResult.Success -> {
@@ -500,9 +523,7 @@ internal class CloudSyncSession private constructor(context: Context) {
             }
             return CloudTokenRefreshResult.Unavailable
         }
-        val clientId = builtInClientId(config.provider)
-            .ifBlank { config.clientIdFor(config.provider).trim() }
-            .ifBlank { stored.clientIdFor(config.provider).trim() }
+        val clientId = effectiveClientId(config.provider, config)
         if (clientId.isEmpty()) {
             return CloudTokenRefreshResult.ReauthRequired(
                 app.inkhome.i18n.I18n.tr(
@@ -511,19 +532,20 @@ internal class CloudSyncSession private constructor(context: Context) {
                 )
             )
         }
+        val clientSecret = effectiveClientSecret(config.provider, config)
         val res = when (config.provider) {
             CloudProvider.YANDEX_DISK -> CloudOAuthFlow.refreshYandexToken(
                 http = httpClient,
                 clientId = clientId,
                 refreshToken = refresh,
-                clientSecret = app.inkhome.BuildConfig.YANDEX_CLIENT_SECRET,
+                clientSecret = clientSecret,
                 isCancelled = isCancelled
             )
             CloudProvider.GOOGLE_DRIVE -> CloudOAuthFlow.refreshGoogleToken(
                 http = httpClient,
                 clientId = clientId,
                 refreshToken = refresh,
-                clientSecret = app.inkhome.BuildConfig.GOOGLE_CLIENT_SECRET,
+                clientSecret = clientSecret,
                 isCancelled = isCancelled
             )
         }

@@ -4,6 +4,7 @@ import app.inkhome.integration.cloudsync.CloudSyncWindow
 import app.inkhome.integration.diagnostics.CrashLogReporter
 import app.inkhome.integration.diagnostics.CrashLogWindow
 import app.inkhome.integration.settings.*
+import app.inkhome.integration.update.AppUpdateWindow
 import app.inkhome.feature.wallpaper.*
 import app.inkhome.data.catalog.LocalCatalog
 import app.inkhome.feature.home.*
@@ -51,6 +52,9 @@ open class MainActivity : WakeActivity() {
             { handleHomeAction(HomeAction.WifiSettings) }, desktop::resume)
     }
     private val crashLogWindow by lazy { CrashLogWindow(this) }
+    private val updateWindow by lazy {
+        AppUpdateWindow(this) { rel -> desktop.view.bindUpdate(rel?.version) }
+    }
     private var opening = false
     private var bootResumeInFlight = false
     private var bootResumeAttempt = 0
@@ -218,6 +222,7 @@ open class MainActivity : WakeActivity() {
         leftForOtherScreen = false
         suppressNextShadeStep = panel.controller.state.isExpanded
         syncWindow.close()
+        updateWindow.close()
         crashLogWindow.close()
         controls.close()
         wallpaper?.dismiss()
@@ -238,6 +243,7 @@ open class MainActivity : WakeActivity() {
         bootResumeInFlight = false
         wifiToggle.stopObserving()
         syncWindow.pause()
+        updateWindow.pause()
         lightWindow.pause()
         desktop.pause()
         refreshWindow.pause()
@@ -268,9 +274,11 @@ open class MainActivity : WakeActivity() {
         desktop.view.bindDate(app.inkhome.feature.panel.PanelTimeFormatter.formatDate(System.currentTimeMillis()))
         desktop.resume()
         syncWindow.resume()
+        updateWindow.resume()
         wifiToggle.startObserving { enabled ->
             desktop.view.bindWifi(enabled)
             panel.controller.refreshStatus()
+            updateWindow.onWifiChanged(enabled)
         }
         scheduleBootBookResume(initialDelayMs = 650L)
     }
@@ -379,6 +387,7 @@ open class MainActivity : WakeActivity() {
     override fun onDestroy() {
         cancelBootResumeRetry()
         syncWindow.close()
+        updateWindow.close()
         crashLogWindow.close()
         controls.close()
         wallpaper?.destroy(isChangingConfigurations)
@@ -412,6 +421,7 @@ open class MainActivity : WakeActivity() {
             HomeAction.Diagnostics -> crashLogWindow.show()
             HomeAction.Sync -> syncWindow.tap()
             HomeAction.SyncSettings -> syncWindow.settings()
+            HomeAction.Updates -> updateWindow.show()
             HomeAction.AllApps -> desktop.apps()
             HomeAction.Customize -> desktop.customize()
             HomeAction.SystemHome -> show(device.perform(DeviceAction.Settings(Section.HOME)))

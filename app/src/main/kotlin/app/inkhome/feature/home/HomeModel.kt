@@ -21,7 +21,7 @@ internal enum class ShelfMode(private val ru: String, private val en: String) {
 internal enum class Strip(private val ru: String, private val en: String) {
     QUICK("Быстрые действия", "Quick actions"),
     APPS("Приложения", "Apps"),
-    SYNC("Кнопка синхронизации", "Sync button");
+    SYNC("Синхронизация и обновление", "Sync & updates");
 
     val label: String get() = I18n.tr(ru, en)
 }
@@ -90,6 +90,7 @@ internal sealed interface HomeAction {
     data object AllApps : HomeAction
     data object Sync : HomeAction
     data object SyncSettings : HomeAction
+    data object Updates : HomeAction
     data object ControlPanel : HomeAction
     data object Gestures : HomeAction
     data object Hardware : HomeAction
