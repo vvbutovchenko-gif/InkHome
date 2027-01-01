@@ -32,6 +32,7 @@ class WallpaperView(
     context: Context,
     private val controller: WallpaperController,
     private val onRequestPickImage: (WallpaperSlot) -> Unit,
+    private val onRequestPickWallpaperFolder: () -> Unit = {},
     private val onClose: () -> Unit
 ) : FrameLayout(context) {
 
@@ -244,6 +245,17 @@ class WallpaperView(
         return false
     }
 
+    fun onWallpaperFolderGranted() {
+        dynamicConfig = DynamicWallpaperStore.load(context)
+        if (dynamicConfig.sleepMode == SleepWallpaperMode.CURRENT_BOOK_COVER) {
+            triggerAutoCoverSync(WallpaperSlot.SLEEP, dynamicConfig.sleepCoverScale)
+        }
+        if (dynamicConfig.powerOffMode == PowerOffWallpaperMode.CURRENT_BOOK_COVER) {
+            triggerAutoCoverSync(WallpaperSlot.POWER_OFF, dynamicConfig.powerOffCoverScale)
+        }
+        render(controller.state)
+    }
+
     private fun render(state: WallpaperUiState) {
         dynamicConfig = DynamicWallpaperStore.load(context)
         renderSlot(sleepCard, state.sleep, controller.savedPreviewFor(WallpaperSlot.SLEEP))
@@ -306,6 +318,7 @@ class WallpaperView(
                 }
                 if (card.statusText.text != status) card.statusText.text = status
                 if (card.dynamicScaleRow.visibility != GONE) card.dynamicScaleRow.visibility = GONE
+                if (card.dynamicFolderButton.visibility != GONE) card.dynamicFolderButton.visibility = GONE
                 if (card.dynamicRefreshButton.visibility != GONE) card.dynamicRefreshButton.visibility = GONE
                 val hint = if (hasMeeOsWallpaper) {
                     I18n.tr(
@@ -325,26 +338,51 @@ class WallpaperView(
                 val lastTitle = if (isSleep) dynamicConfig.lastSleepBookTitle else dynamicConfig.lastPowerOffBookTitle
                 val scale = if (isSleep) dynamicConfig.sleepCoverScale else dynamicConfig.powerOffCoverScale
                 val fileName = DynamicWallpaperEngine.fileNameFor(slotState.slot)
+                val hasFolder = DynamicWallpaperEngine.hasWritableWallpaperFolder(context)
+                val folderLabel = DynamicWallpaperEngine.displayFolderLabel(context)
 
                 val status = when {
                     busy -> I18n.tr("Обновляю обложку книги…", "Updating book cover…")
                     !err.isNullOrBlank() -> err
+                    hasMeeOsWallpaper && !hasFolder -> I18n.tr(
+                        "Шаг 1: подключите папку Wallpaper",
+                        "Step 1: connect the Wallpaper folder"
+                    )
                     lastTitle.isNotBlank() -> I18n.tr("Автообложка · «$lastTitle»", "Auto cover · \"$lastTitle\"")
                     else -> I18n.tr("Автообложка активна · откройте книгу", "Auto cover active · open a book")
                 }
                 if (card.statusText.text != status) card.statusText.text = status
                 if (card.dynamicScaleRow.visibility != VISIBLE) card.dynamicScaleRow.visibility = VISIBLE
+                if (card.dynamicFolderButton.visibility != VISIBLE) card.dynamicFolderButton.visibility = VISIBLE
                 if (card.dynamicRefreshButton.visibility != VISIBLE) card.dynamicRefreshButton.visibility = VISIBLE
+                val folderBtnLabel = if (hasFolder) {
+                    I18n.tr("Папка обоев: $folderLabel (сменить)", "Wallpaper folder: $folderLabel (change)")
+                } else {
+                    I18n.tr("Подключить папку Wallpaper", "Connect Wallpaper folder")
+                }
+                if (card.dynamicFolderButton.text != folderBtnLabel) card.dynamicFolderButton.text = folderBtnLabel
                 stylePill(card.dynamicFitButton, selected = scale == ScaleMode.FIT, enabled = !busy)
                 stylePill(card.dynamicCropButton, selected = scale == ScaleMode.CROP, enabled = !busy)
+                stylePill(card.dynamicFolderButton, selected = hasMeeOsWallpaper && !hasFolder, enabled = !busy)
                 stylePill(card.dynamicRefreshButton, selected = false, enabled = !busy)
 
-                val hint = I18n.tr(
-                    "Файл: ${WallpaperStrings.DEFAULT_RELATIVE_FOLDER}/$fileName\n" +
-                        "Выберите этот файл один раз в системных «Обоях» — InkHome будет автоматически обновлять его при открытии каждой книги.",
-                    "File: ${WallpaperStrings.DEFAULT_RELATIVE_FOLDER}/$fileName\n" +
-                        "Select this file once in system Wallpapers — InkHome will automatically update it whenever you open a book."
-                )
+                val hint = if (hasMeeOsWallpaper && !hasFolder) {
+                    I18n.tr(
+                        "MEE OS «Обои» ищет пользовательские файлы в папке Wallpaper.\n" +
+                            "1) Нажмите «Подключить папку Wallpaper» и подтвердите выбор.\n" +
+                            "2) Откройте «Обои» внизу и один раз выберите $fileName на 2-й странице списка.",
+                        "MEE OS Wallpapers scans user images in the Wallpaper folder.\n" +
+                            "1) Tap \"Connect Wallpaper folder\" and confirm.\n" +
+                            "2) Open system Wallpapers below and select $fileName once (page 2)."
+                    )
+                } else {
+                    I18n.tr(
+                        "Файл: $folderLabel/$fileName\n" +
+                            "Выберите этот файл один раз в системных «Обоях» (на 2-й странице) — InkHome будет автоматически обновлять его при открытии каждой книги.",
+                        "File: $folderLabel/$fileName\n" +
+                            "Select this file once in system Wallpapers (page 2) — InkHome will automatically update it whenever you open a book."
+                    )
+                }
                 if (card.dynamicInfoText.text != hint) card.dynamicInfoText.text = hint
             }
             return
@@ -590,6 +628,13 @@ class WallpaperView(
         })
         dynamicPanel.addView(dynamicScaleRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
+        val dynamicFolderButton = createPillButton(I18n.tr("Подключить папку Wallpaper", "Connect Wallpaper folder")).apply {
+            setOnClickListener { onRequestPickWallpaperFolder() }
+        }
+        dynamicPanel.addView(dynamicFolderButton, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, context.wpDp(48)).apply {
+            topMargin = context.wpDp(6)
+        })
+
         val dynamicRefreshButton = createPillButton(I18n.tr("Обновить обложку сейчас", "Update cover now")).apply {
             setOnClickListener {
                 val cfg = DynamicWallpaperStore.load(context)
@@ -705,6 +750,7 @@ class WallpaperView(
             dynamicScaleRow = dynamicScaleRow,
             dynamicFitButton = dynamicFitButton,
             dynamicCropButton = dynamicCropButton,
+            dynamicFolderButton = dynamicFolderButton,
             dynamicRefreshButton = dynamicRefreshButton,
             dynamicInfoText = dynamicInfoText,
             previewBox = previewBox,
@@ -763,6 +809,7 @@ class WallpaperView(
         val dynamicScaleRow: LinearLayout,
         val dynamicFitButton: Button,
         val dynamicCropButton: Button,
+        val dynamicFolderButton: Button,
         val dynamicRefreshButton: Button,
         val dynamicInfoText: TextView,
         val previewBox: WallpaperPreviewBox,

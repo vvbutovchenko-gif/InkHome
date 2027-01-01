@@ -13,7 +13,8 @@ class DynamicWallpaperTest {
             sleepCoverScale = ScaleMode.CROP,
             powerOffCoverScale = ScaleMode.FIT,
             lastSleepBookTitle = "Book A",
-            lastPowerOffBookTitle = "Book B"
+            lastPowerOffBookTitle = "Book B",
+            wallpaperFolderUri = "content://com.android.externalstorage.documents/tree/primary%3AWallpaper"
         )
         val decoded = DynamicWallpaperConfig.decode(original.encode())
         assertEquals(original, decoded)
@@ -42,6 +43,9 @@ class DynamicWallpaperTest {
             DynamicWallpaperEngine.MEEOS_STANDBY_TRANSPARENT,
             meeOsStandbyModeValueFor(SleepWallpaperMode.CURRENT_PAGE)
         )
+        assertEquals(false, meeOsStandbyOpenFlagFor(SleepWallpaperMode.CUSTOM_IMAGE))
+        assertEquals(false, meeOsStandbyOpenFlagFor(SleepWallpaperMode.CURRENT_BOOK_COVER))
+        assertEquals(true, meeOsStandbyOpenFlagFor(SleepWallpaperMode.CURRENT_PAGE))
         assertEquals("inkhome-current-sleep.png", DynamicWallpaperEngine.fileNameFor(WallpaperSlot.SLEEP))
         assertEquals("inkhome-current-poweroff.png", DynamicWallpaperEngine.fileNameFor(WallpaperSlot.POWER_OFF))
     }

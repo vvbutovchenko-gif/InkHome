@@ -48,7 +48,8 @@ internal fun WakeActivity.openCatalogBook(entry: Entry, after: (String?) -> Unit
                 // The user can dismiss a chooser without sending the book to a reader.
                 if (!opener.chooserShown) {
                     catalog.record(entry.book.id, result)
-                    BootBookResumeStore.markBookOpened(this, entry.book.id)
+                    val configuredReader = app.inkhome.feature.home.HomePreferences(this).read().reader
+                    BootBookResumeStore.markBookOpened(this, entry.book.id, configuredReader)
                     DynamicWallpaperEngine.onBookOpened(this, entry)
                 }
                 null

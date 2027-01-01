@@ -27,7 +27,8 @@ class WallpaperHost(
     coverSource: WallpaperCoverSource? = null,
     retained: WallpaperSession? = null,
     private val requestCodeSleep: Int = DEFAULT_REQUEST_CODE_SLEEP,
-    private val requestCodePowerOff: Int = DEFAULT_REQUEST_CODE_POWER_OFF
+    private val requestCodePowerOff: Int = DEFAULT_REQUEST_CODE_POWER_OFF,
+    private val requestCodeWallpaperFolder: Int = DEFAULT_REQUEST_CODE_WALLPAPER_TREE
 ) {
     private val session = retained ?: WallpaperSession(
         context = activity.applicationContext,
@@ -56,6 +57,7 @@ class WallpaperHost(
             context = activity,
             controller = session.controller,
             onRequestPickImage = ::launchSystemPicker,
+            onRequestPickWallpaperFolder = ::launchWallpaperFolderPicker,
             onClose = ::dismiss
         ).apply {
             if (Build.VERSION.SDK_INT >= 35) {
@@ -127,11 +129,38 @@ class WallpaperHost(
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun launchWallpaperFolderPicker() {
+        if (activity.isFinishing || activity.isDestroyed) return
+        try {
+            activity.startActivityForResult(
+                DynamicWallpaperEngine.createPickWallpaperFolderIntent(),
+                requestCodeWallpaperFolder
+            )
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(activity, app.inkhome.i18n.I18n.tr("Выбор папок недоступен на устройстве.", "Folder picker unavailable on this device."), Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(activity, app.inkhome.i18n.I18n.tr("Нет доступа к выбору папок.", "No access to folder picker."), Toast.LENGTH_SHORT).show()
+        }
+    }
+
     /**
      * Routes the host Activity's `onActivityResult` back to the corresponding wallpaper slot.
      * Returns `true` if the requestCode belonged to IH-12 (including user cancellation).
      */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode == requestCodeWallpaperFolder) {
+            if (resultCode != Activity.RESULT_OK) return true
+            val treeUri = data?.data ?: return true
+            runCatching {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                activity.contentResolver.takePersistableUriPermission(treeUri, flags)
+            }
+            val current = DynamicWallpaperStore.load(activity)
+            DynamicWallpaperStore.save(activity, current.copy(wallpaperFolderUri = treeUri.toString()))
+            view?.onWallpaperFolderGranted()
+            return true
+        }
         val slot = when (requestCode) {
             requestCodeSleep -> WallpaperSlot.SLEEP
             requestCodePowerOff -> WallpaperSlot.POWER_OFF
@@ -163,5 +192,6 @@ class WallpaperHost(
     companion object {
         const val DEFAULT_REQUEST_CODE_SLEEP: Int = 1201
         const val DEFAULT_REQUEST_CODE_POWER_OFF: Int = 1202
+        const val DEFAULT_REQUEST_CODE_WALLPAPER_TREE: Int = 1203
     }
 }

@@ -50,4 +50,20 @@ class BootBookResumeTest {
         )
         assertNull(evaluateBootBookResume(unknownBoot, isHomeEntry = true, currentBootCount = -1))
     }
+
+    @Test
+    fun resumesReaderAppDirectlyWhenOpenedFromHomeShortcut() {
+        val readerOnly = BootResumeSnapshot(
+            enabled = true,
+            activeBookId = null,
+            activeReaderPackage = "com.flyersoft.moonreader",
+            activeAtBootCount = 36,
+            lastConsumedBootCount = 35
+        )
+        assertEquals(
+            BootResumeTarget.ReaderApp("com.flyersoft.moonreader"),
+            evaluateBootResumeTarget(readerOnly, isHomeEntry = true, currentBootCount = 37)
+        )
+        assertNull(evaluateBootResumeTarget(readerOnly, isHomeEntry = true, currentBootCount = 36))
+    }
 }

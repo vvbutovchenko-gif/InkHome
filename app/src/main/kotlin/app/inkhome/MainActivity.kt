@@ -12,6 +12,7 @@ import app.inkhome.integration.light.LightWindow
 import app.inkhome.integration.refresh.RefreshSession
 import app.inkhome.integration.refresh.RefreshWindow
 import app.inkhome.feature.resume.BootBookResumeStore
+import app.inkhome.feature.resume.BootResumeTarget
 import app.inkhome.feature.resume.WakeActivity
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -34,6 +35,8 @@ import app.inkhome.feature.library.LibraryActivity
 import app.inkhome.feature.library.openCatalogBook
 
 private const val LIBRARY_REQUEST = 109
+private const val MAX_BOOT_RESUME_ATTEMPTS = 12
+private const val BOOT_RESUME_RETRY_DELAY_MS = 1500L
 
 class HomeActivity : MainActivity() {
     override val homeEntry = true
@@ -50,6 +53,9 @@ open class MainActivity : WakeActivity() {
     private val crashLogWindow by lazy { CrashLogWindow(this) }
     private var opening = false
     private var bootResumeInFlight = false
+    private var bootResumeAttempt = 0
+    private val bootResumeHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var bootResumeRetryRunnable: Runnable? = null
     private var leftForOtherScreen = false
     private var suppressNextShadeStep = false
     private var lastShadeExpanded = false
@@ -228,6 +234,7 @@ open class MainActivity : WakeActivity() {
     }
 
     override fun onPause() {
+        cancelBootResumeRetry()
         bootResumeInFlight = false
         wifiToggle.stopObserving()
         syncWindow.pause()
@@ -265,38 +272,102 @@ open class MainActivity : WakeActivity() {
             desktop.view.bindWifi(enabled)
             panel.controller.refreshStatus()
         }
-        maybeResumeBookAfterBoot()
+        scheduleBootBookResume(initialDelayMs = 650L)
     }
 
-    private fun maybeResumeBookAfterBoot() {
+    private fun cancelBootResumeRetry() {
+        bootResumeRetryRunnable?.let { bootResumeHandler.removeCallbacks(it) }
+        bootResumeRetryRunnable = null
+    }
+
+    private fun abortPendingBootResumeOnUserAction() {
+        cancelBootResumeRetry()
+        bootResumeInFlight = false
+        if (BootBookResumeStore.peekPendingBootResume(this, homeEntry) != null) {
+            BootBookResumeStore.markBootResumeFinished(this, keepActiveForNextBoot = false)
+        }
+    }
+
+    private fun scheduleBootBookResume(initialDelayMs: Long) {
         if (bootResumeInFlight || opening) return
-        val resumeBookId = BootBookResumeStore.claimBootResume(this, homeEntry)
-        if (resumeBookId == null) {
+        val target = BootBookResumeStore.peekPendingBootResume(this, homeEntry)
+        if (target == null) {
             BootBookResumeStore.clearIfSameBoot(this)
             return
         }
-        bootResumeInFlight = true
-        val appCtx = applicationContext
-        app.inkhome.data.catalog.LibraryIO.submit {
-            val entry = runCatching {
-                LocalCatalog.get(appCtx).rows().firstOrNull { it.book.id == resumeBookId }
-            }.getOrNull()
-            runOnUiThread {
-                if (isDestroyed || isFinishing) return@runOnUiThread
-                if (entry == null || entry.book.access != Access.READABLE) {
-                    bootResumeInFlight = false
-                    BootBookResumeStore.clearIfSameBoot(this)
-                    return@runOnUiThread
+        cancelBootResumeRetry()
+        val runnable = Runnable { attemptBootBookResume(target) }
+        bootResumeRetryRunnable = runnable
+        bootResumeHandler.postDelayed(runnable, initialDelayMs)
+    }
+
+    private fun attemptBootBookResume(target: BootResumeTarget) {
+        if (isDestroyed || isFinishing || bootResumeInFlight || opening) return
+        // Ensure we are still eligible and the user has unlocked the device.
+        val currentTarget = BootBookResumeStore.peekPendingBootResume(this, homeEntry) ?: return
+        val unlocked = runCatching {
+            getSystemService(android.os.UserManager::class.java).isUserUnlocked
+        }.getOrDefault(true)
+        if (!unlocked) {
+            retryOrFallbackBootResume(currentTarget)
+            return
+        }
+        when (currentTarget) {
+            is BootResumeTarget.ReaderApp -> {
+                val launched = launch(desktop.launchApp(currentTarget.readerPackage)) is ActionResult.Done
+                if (launched) {
+                    BootBookResumeStore.markBootResumeFinished(this, keepActiveForNextBoot = true)
+                } else {
+                    retryOrFallbackBootResume(currentTarget)
                 }
-                opening = true
-                openCatalogBook(entry) { reason ->
-                    opening = false
-                    if (reason != null) {
-                        bootResumeInFlight = false
-                        BootBookResumeStore.clearIfSameBoot(this)
+            }
+            is BootResumeTarget.Book -> {
+                bootResumeInFlight = true
+                val appCtx = applicationContext
+                app.inkhome.data.catalog.LibraryIO.submit {
+                    val entry = runCatching {
+                        LocalCatalog.get(appCtx).rows().firstOrNull { it.book.id == currentTarget.bookId }
+                    }.getOrNull()
+                    runOnUiThread {
+                        if (isDestroyed || isFinishing) {
+                            bootResumeInFlight = false
+                            return@runOnUiThread
+                        }
+                        if (entry == null || entry.book.access != Access.READABLE) {
+                            bootResumeInFlight = false
+                            retryOrFallbackBootResume(currentTarget)
+                            return@runOnUiThread
+                        }
+                        opening = true
+                        openCatalogBook(entry) { reason ->
+                            opening = false
+                            bootResumeInFlight = false
+                            if (reason == null) {
+                                bootResumeAttempt = 0
+                                BootBookResumeStore.markBootResumeFinished(this, keepActiveForNextBoot = true)
+                            } else {
+                                retryOrFallbackBootResume(currentTarget)
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+
+    private fun retryOrFallbackBootResume(target: BootResumeTarget) {
+        // On Meebook E6, ExternalStorageProvider often mounts 5-10 seconds after HomeActivity first resumes.
+        if (bootResumeAttempt < MAX_BOOT_RESUME_ATTEMPTS) {
+            bootResumeAttempt++
+            scheduleBootBookResume(initialDelayMs = BOOT_RESUME_RETRY_DELAY_MS)
+            return
+        }
+        bootResumeAttempt = 0
+        val fallbackPkg = (target as? BootResumeTarget.Book)?.fallbackReaderPackage?.takeIf { it.isNotBlank() }
+        if (fallbackPkg != null && launch(desktop.launchApp(fallbackPkg)) is ActionResult.Done) {
+            BootBookResumeStore.markBootResumeFinished(this, keepActiveForNextBoot = true)
+        } else {
+            BootBookResumeStore.markBootResumeFinished(this, keepActiveForNextBoot = false)
         }
     }
 
@@ -306,6 +377,7 @@ open class MainActivity : WakeActivity() {
     }
 
     override fun onDestroy() {
+        cancelBootResumeRetry()
         syncWindow.close()
         crashLogWindow.close()
         controls.close()
@@ -318,6 +390,7 @@ open class MainActivity : WakeActivity() {
 
     @Suppress("DEPRECATION")
     private fun handleHomeAction(action: HomeAction) {
+        abortPendingBootResumeOnUserAction()
         when (action) {
             is HomeAction.Read -> {
                 if (opening) return
@@ -346,7 +419,14 @@ open class MainActivity : WakeActivity() {
             is HomeAction.App -> when (action.key) {
                 FILES -> show(launch(desktop.launchSystemFileManager()) )
                 DEVICE -> show(device.perform(DeviceAction.Settings(Section.SYSTEM)))
-                else -> show(launch(desktop.launchApp(action.key)))
+                else -> {
+                    val configuredReader = HomePreferences(this).read().reader
+                    val launched = launch(desktop.launchApp(action.key))
+                    if (launched is ActionResult.Done && BootBookResumeStore.isReaderPackage(action.key, configuredReader)) {
+                        BootBookResumeStore.markReaderAppOpened(this, action.key)
+                    }
+                    show(launched)
+                }
             }
         }
     }
